@@ -15,3 +15,17 @@ pull request, a merge or a deployment.
   Josh can retry as often as needed, with new questions each time.
 - Lessons, scores and wrong answers stay in the lessons folder, which is never
   pushed. Never put them in this repo or its pull requests.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in this repo's GitHub Issues, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The repo uses the five default triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+The repo is single-context, with one `GLOSSARY.md` and `docs/adr/` at the root. See `docs/agents/domain.md`.
