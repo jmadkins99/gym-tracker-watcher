@@ -25,7 +25,7 @@ _Avoid_: Status, record
 A part of the project that is finished and usable by itself.
 _Avoid_: Phase, milestone
 
-**Gate**:
-What Josh must pass before a stage 1 pull request merges or deploys: a perfect
-lesson score and one hands-on task.
-_Avoid_: Quiz, approval
+**Lesson**:
+Teaching on one part of the finished code. Josh completes it with a perfect
+score and one hands-on task.
+_Avoid_: Gate, course

@@ -19,8 +19,7 @@ Settled with Josh on 2026-12-29.
 - **CI:** GitHub Actions runs the Go tests and `go vet` on each pull request.
   It does not deploy.
 
-Stage 1 has five pull requests, each with its own lesson, and ends with a mixed
-review:
+Stage 1 has five parts, each with its own lesson, and a mixed review at the end:
 
 1. The Go checker
 2. The web service and `/status`
@@ -31,7 +30,12 @@ review:
 ## Stage 2: Prometheus, Grafana and one service level objective
 
 Runs on the same local cluster, with the watcher publishing its results as
-metrics. It is planned in detail once stage 1 is finished.
+metrics. The spec holds its details.
+
+## How it is built
+
+Agents build the code in one implement-spec run, on one integration branch with
+one pull request. Lessons come after the code and never hold up a pull request.
 
 ## Left out
 
