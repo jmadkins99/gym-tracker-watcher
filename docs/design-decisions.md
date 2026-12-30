@@ -16,16 +16,8 @@ Settled with Josh on 2026-12-29.
 - **Kubernetes files:** plain YAML for a Deployment, a Service, a ConfigMap,
   health probes, and CPU and memory limits. It runs one copy, because each copy
   would keep its own results.
-- **CI:** GitHub Actions runs the Go tests and `go vet` on each pull request.
-  It does not deploy.
-
-Stage 1 has five parts, each with its own lesson, and a mixed review at the end:
-
-1. The Go checker
-2. The web service and `/status`
-3. The container image
-4. The Deployment, Service and ConfigMap
-5. Health probes, limits and fixing failures
+- **CI:** GitHub Actions runs the Go tests with the race detector and
+  `go vet` on each pull request. It does not deploy.
 
 ## Stage 2: Prometheus, Grafana and one service level objective
 
@@ -39,21 +31,12 @@ metrics.
   PC is on.
 - **Alerts:** none.
 
-## How it is built
-
-Agents build the code in one implement-spec run, on one integration branch with
-one pull request, covering both stages. Lessons come after the code and never hold up a pull request.
-
-Josh approved the agent merging that pull request without asking, once the Go
-tests pass, the watcher works on the local cluster and Codex's review findings
-are fixed. If any of those fails, leave the pull request open and say why.
-
 ## Left out
 
 - Any cloud provider, and so Terraform.
 - Helm, Argo CD and service mesh.
 - A Kubernetes operator that lets you declare a site to watch. It is a possible
-  stage 3, once the basics are learned.
+  stage 3, once the first two are finished.
 
 ## Before the cluster can run
 
