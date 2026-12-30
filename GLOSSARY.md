@@ -24,8 +24,3 @@ _Avoid_: Status, record
 **Stage**:
 A part of the project that is finished and usable by itself.
 _Avoid_: Phase, milestone
-
-**Lesson**:
-Teaching on one part of the finished code. Josh completes it with a perfect
-score and one hands-on task.
-_Avoid_: Gate, course
