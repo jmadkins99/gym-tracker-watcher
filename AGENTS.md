@@ -1,18 +1,17 @@
 # AGENTS.md
 
-## Learning gate
+## Lessons
 
-Agents write the code, and Josh learns it before it lands. For every stage 1
-pull request listed in `docs/design-decisions.md`:
+Agents write the code, and Josh learns it afterwards. Lessons never hold up a
+pull request, a merge or a deployment.
 
-1. Open the pull request, but do not merge or deploy it.
-2. Propose `/mattpocock-skills:teach`, run from
-   `C:/Users/josh/Documents/programming/gym-tracker-watcher-lessons`, for a
-   lesson on that pull request's actual code. Only Josh can start it.
-3. The gate is passed when Josh gets a perfect score and finishes one small
-   hands-on task, such as changing the Go code or fixing a pod the agent broke.
-   Josh can retry as often as needed, with new questions each time.
-4. Comment "Gate passed" on the pull request, then merge.
-
-Lessons, scores and wrong answers stay in the lessons folder, which is never
-pushed. Never put them in this repo or its pull requests.
+- `docs/design-decisions.md` lists the stage 1 lessons. Each one teaches the
+  actual code on `main`.
+- Josh starts a lesson with `/mattpocock-skills:teach`, run from
+  `C:/Users/josh/Documents/programming/gym-tracker-watcher-lessons`. Only Josh
+  can start it.
+- A lesson is complete when Josh gets a perfect score and finishes one small
+  hands-on task, such as changing the Go code or fixing a pod the agent broke.
+  Josh can retry as often as needed, with new questions each time.
+- Lessons, scores and wrong answers stay in the lessons folder, which is never
+  pushed. Never put them in this repo or its pull requests.
