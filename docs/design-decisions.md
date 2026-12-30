@@ -30,12 +30,23 @@ Stage 1 has five parts, each with its own lesson, and a mixed review at the end:
 ## Stage 2: Prometheus, Grafana and one service level objective
 
 Runs on the same local cluster, with the watcher publishing its results as
-metrics. The spec holds its details.
+metrics.
+
+- **Install:** Prometheus and Grafana run from plain YAML files.
+- **Dashboard:** one Grafana dashboard shows uptime, load time and the service
+  level objective.
+- **Objective:** 99% of checks succeed over 7 days, counting only the time the
+  PC is on.
+- **Alerts:** none.
 
 ## How it is built
 
 Agents build the code in one implement-spec run, on one integration branch with
-one pull request. Lessons come after the code and never hold up a pull request.
+one pull request, covering both stages. Lessons come after the code and never hold up a pull request.
+
+Josh approved the agent merging that pull request without asking, once the Go
+tests pass, the watcher works on the local cluster and Codex's review findings
+are fixed. If any of those fails, leave the pull request open and say why.
 
 ## Left out
 
