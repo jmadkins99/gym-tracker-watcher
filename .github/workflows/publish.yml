@@ -17,7 +17,8 @@ jobs:
     permissions:
       contents: read
       packages: write
-    # A second run for the same commit waits, then finds the image published.
+    # A second run for the same commit waits for the first, then publishes only if
+    # the image still isn't there.
     concurrency:
       group: publish-${{ github.sha }}
       cancel-in-progress: false
