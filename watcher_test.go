@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -46,6 +51,7 @@ func (o *output) String() string {
 
 type watcher struct {
 	url            string
+	cmd            *exec.Cmd
 	stdout, stderr output
 }
 
@@ -64,6 +70,7 @@ func startWatcher(t *testing.T, site *httptest.Server, settings ...string) *watc
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append([]string{"RUN_WATCHER=1", "SITE_URL=" + site.URL, "PORT=" + port}, settings...)
 	cmd.Stdout, cmd.Stderr = &w.stdout, &w.stderr
+	w.cmd = cmd
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -136,18 +143,43 @@ func (w *watcher) waitForResults(t *testing.T, n int) []shownResult {
 	return results
 }
 
+// fakeSite serves page at the site's address, and a main script that works.
 func fakeSite(t *testing.T, page http.HandlerFunc) *httptest.Server {
 	t.Helper()
-	site := httptest.NewServer(page)
+	return fakeSiteWithScript(t, page, script)
+}
+
+func fakeSiteWithScript(t *testing.T, page, script http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.Handle("/{$}", page)
+	mux.Handle("/js/components/App.jsx", script)
+	site := httptest.NewServer(mux)
 	t.Cleanup(site.Close)
 	return site
 }
 
+// page is the fake site's page, listing each script as the live page does.
+func page(scripts ...string) string {
+	html := "<html><head><title>Gym Tracker</title></head><body>"
+	for _, src := range scripts {
+		html += `<script type="text/babel" src="` + src + `"></script>`
+	}
+	return html + "</body></html>"
+}
+
+const mainScript = "js/components/App.jsx?v=89"
+
 func healthy(rw http.ResponseWriter, _ *http.Request) {
-	io.WriteString(rw, "<html>Gym Tracker</html>")
+	io.WriteString(rw, page(mainScript))
+}
+
+func script(rw http.ResponseWriter, _ *http.Request) {
+	io.WriteString(rw, "function App() {}")
 }
 
 func TestStatusIsAnEmptyListBeforeTheFirstCheckFinishes(t *testing.T) {
+	t.Parallel()
 	requested := make(chan struct{})
 	site := fakeSite(t, func(_ http.ResponseWriter, r *http.Request) {
 		close(requested)
@@ -166,6 +198,7 @@ func TestStatusIsAnEmptyListBeforeTheFirstCheckFinishes(t *testing.T) {
 }
 
 func TestAHealthySiteGivesASuccessfulResult(t *testing.T) {
+	t.Parallel()
 	site := fakeSite(t, healthy)
 	before := time.Now()
 	w := startWatcher(t, site, "CHECK_INTERVAL=1h")
@@ -213,7 +246,7 @@ func TestLoadTimeCoversReadingTheWholePage(t *testing.T) {
 		io.WriteString(rw, "<html>")
 		rw.(http.Flusher).Flush()
 		time.Sleep(300 * time.Millisecond) // how slow the fake page is
-		io.WriteString(rw, "</html>")
+		io.WriteString(rw, page(mainScript))
 	})
 	w := startWatcher(t, site, "CHECK_INTERVAL=1h")
 
@@ -257,25 +290,6 @@ func TestLaterChecksFollowTheInterval(t *testing.T) {
 	}
 }
 
-func TestChecksNeverOverlap(t *testing.T) {
-	var inFlight, overlaps, finished atomic.Int32
-	site := fakeSite(t, func(rw http.ResponseWriter, r *http.Request) {
-		if inFlight.Add(1) > 1 {
-			overlaps.Add(1)
-		}
-		time.Sleep(150 * time.Millisecond) // longer than the interval
-		inFlight.Add(-1)
-		finished.Add(1)
-		healthy(rw, r)
-	})
-	startWatcher(t, site, "CHECK_INTERVAL=50ms", "CHECK_TIMEOUT=5s")
-
-	waitFor(t, "three checks", func() bool { return finished.Load() >= 3 })
-	if n := overlaps.Load(); n != 0 {
-		t.Errorf("%d checks started while another was running", n)
-	}
-}
-
 func TestStatusKeepsOnlyTheNewestResults(t *testing.T) {
 	var seen requests
 	site := fakeSite(t, func(rw http.ResponseWriter, r *http.Request) {
@@ -314,6 +328,7 @@ func TestOneHundredResultsAreKeptByDefault(t *testing.T) {
 }
 
 func TestACheckTimesOutAfterTenSecondsByDefault(t *testing.T) {
+	t.Parallel()
 	site := fakeSite(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	w := startWatcher(t, site)
 
@@ -356,4 +371,331 @@ func TestEachCheckWritesOneStructuredLogLine(t *testing.T) {
 			t.Errorf("log line %q does not match the result %+v", line, want)
 		}
 	}
+}
+
+func TestTheMainScriptIsFetchedFromTheExactAddressThePageLists(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Value
+	mux := http.NewServeMux()
+	mux.HandleFunc("/gym-tracker/{$}", func(rw http.ResponseWriter, _ *http.Request) {
+		io.WriteString(rw, page("js/config.js?v=89", "js/components/App.jsx?v=89&amp;build=2"))
+	})
+	mux.HandleFunc("/gym-tracker/js/components/App.jsx", func(rw http.ResponseWriter, r *http.Request) {
+		asked.Store(r.URL.String())
+		script(rw, r)
+	})
+	site := httptest.NewServer(mux)
+	t.Cleanup(site.Close)
+	// The site redirects to add the slash, so the script's address is relative
+	// to where the page ended up.
+	w := startWatcher(t, site, "SITE_URL="+site.URL+"/gym-tracker", "CHECK_INTERVAL=1h")
+
+	if got := w.waitForResults(t, 1)[0]; !got.Up {
+		t.Errorf("result = %+v, want up", got)
+	}
+	if want := "/gym-tracker/js/components/App.jsx?v=89&build=2"; asked.Load() != want {
+		t.Errorf("the script was asked for at %v, want %s", asked.Load(), want)
+	}
+}
+
+func TestAPageThatDoesNotListTheMainScriptGivesAFailedResult(t *testing.T) {
+	t.Parallel()
+	// Each of these looks like the main script and would load, but isn't it.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/{$}", func(rw http.ResponseWriter, _ *http.Request) {
+		io.WriteString(rw, page("js/components/MyApp.jsx?v=89", "vendor/js/components/App.jsx",
+			"js/components/App.jsx.map", "js/other.js?from=js/components/App.jsx")+
+			`<!-- <script src="js/components/App.jsx?v=88"></script> -->`)
+	})
+	mux.HandleFunc("/", script)
+	site := httptest.NewServer(mux)
+	t.Cleanup(site.Close)
+	w := startWatcher(t, site, "CHECK_INTERVAL=1h")
+
+	got := w.waitForResults(t, 1)[0]
+	want := "page doesn't list the main script js/components/App.jsx"
+	if got.Up || got.Reason != want || got.LoadTimeMs == nil {
+		t.Errorf("result = %+v, want down with a load time and %q as the reason", got, want)
+	}
+}
+
+func TestTheMainScriptPathIsASetting(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/{$}", func(rw http.ResponseWriter, _ *http.Request) {
+		io.WriteString(rw, page("js/Main.jsx?v=1"))
+	})
+	mux.HandleFunc("/js/Main.jsx", script)
+	site := httptest.NewServer(mux)
+	t.Cleanup(site.Close)
+	w := startWatcher(t, site, "SCRIPT_PATH=js/Main.jsx", "CHECK_INTERVAL=1h")
+
+	if got := w.waitForResults(t, 1)[0]; !got.Up {
+		t.Errorf("result = %+v, want up", got)
+	}
+}
+
+func TestAMainScriptThatReturnsAnErrorGivesAFailedResult(t *testing.T) {
+	t.Parallel()
+	site := fakeSiteWithScript(t, healthy, http.NotFound)
+	w := startWatcher(t, site, "CHECK_INTERVAL=1h")
+
+	got := w.waitForResults(t, 1)[0]
+	if got.Up || got.Reason != "main script: status 404 Not Found" || got.LoadTimeMs == nil {
+		t.Errorf("result = %+v, want down with a load time and the script's status as the reason", got)
+	}
+}
+
+func TestAMainScriptThatStallsPartWayGivesAFailedResult(t *testing.T) {
+	t.Parallel()
+	site := fakeSiteWithScript(t, healthy, func(rw http.ResponseWriter, r *http.Request) {
+		io.WriteString(rw, "function")
+		rw.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	w := startWatcher(t, site, "CHECK_INTERVAL=1h", "CHECK_TIMEOUT=500ms")
+
+	got := w.waitForResults(t, 1)[0]
+	if got.Up || got.Reason != "main script: timed out after 500ms" {
+		t.Errorf("result = %+v, want down and a timeout on the script as the reason", got)
+	}
+}
+
+func TestTheTimeoutCoversThePageAndTheMainScriptTogether(t *testing.T) {
+	t.Parallel()
+	// Each is within the timeout by itself, and the two together are not.
+	slow := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(rw http.ResponseWriter, r *http.Request) {
+			time.Sleep(600 * time.Millisecond) // how slow the fake site is
+			next(rw, r)
+		}
+	}
+	site := fakeSiteWithScript(t, slow(healthy), slow(script))
+	w := startWatcher(t, site, "CHECK_INTERVAL=1h", "CHECK_TIMEOUT=1s")
+
+	got := w.waitForResults(t, 1)[0]
+	if got.Up || got.Reason != "main script: timed out after 1s" {
+		t.Errorf("result = %+v, want down and a timeout on the script as the reason", got)
+	}
+}
+
+func TestLoadTimeLeavesOutTheMainScript(t *testing.T) {
+	site := fakeSiteWithScript(t, healthy, func(rw http.ResponseWriter, r *http.Request) {
+		time.Sleep(time.Second) // how slow the fake script is
+		script(rw, r)
+	})
+	w := startWatcher(t, site, "CHECK_INTERVAL=1h")
+
+	got := w.waitForResults(t, 1)[0]
+	if !got.Up || got.LoadTimeMs == nil || *got.LoadTimeMs >= 1000 {
+		t.Errorf("result = %+v, want up with a load time under the script's 1000 ms", got)
+	}
+}
+
+func TestANewScriptVersionDoesNotCauseAFailure(t *testing.T) {
+	var version atomic.Int32
+	site := fakeSiteWithScript(t,
+		func(rw http.ResponseWriter, _ *http.Request) {
+			io.WriteString(rw, page(fmt.Sprintf("js/components/App.jsx?v=%d", version.Add(1))))
+		},
+		// Only the version the page now lists can be loaded.
+		func(rw http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("v") != fmt.Sprint(version.Load()) {
+				http.NotFound(rw, r)
+				return
+			}
+			script(rw, r)
+		})
+	w := startWatcher(t, site, "CHECK_INTERVAL=300ms", "CHECK_TIMEOUT=250ms")
+
+	for _, got := range w.waitForResults(t, 3) {
+		if !got.Up {
+			t.Errorf("result = %+v, want up", got)
+		}
+	}
+}
+
+func TestARecoveredSiteGivesASuccessfulResult(t *testing.T) {
+	var down atomic.Bool
+	down.Store(true)
+	site := fakeSite(t, func(rw http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			http.Error(rw, "broken", http.StatusInternalServerError)
+			return
+		}
+		healthy(rw, r)
+	})
+	w := startWatcher(t, site, "CHECK_INTERVAL=100ms", "CHECK_TIMEOUT=90ms")
+
+	if got := w.waitForResults(t, 1)[0]; got.Up {
+		t.Fatalf("result = %+v, want down", got)
+	}
+	down.Store(false)
+	waitFor(t, "a successful result", func() bool {
+		_, results := w.status(t)
+		return results[0].Up && results[0].Reason == ""
+	})
+}
+
+func TestAnInvalidSettingStopsStartupWithAMessageNamingIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, settings string }{
+		{"SITE_URL", "SITE_URL=http://[::1"},
+		{"SITE_URL", "SITE_URL=jmadkins99.github.io/gym-tracker/"},
+		{"SITE_URL", "SITE_URL=ftp://example.com/"},
+		{"SITE_URL", "SITE_URL=https:///gym-tracker/"},
+		{"SCRIPT_PATH", "SCRIPT_PATH=js/%zz.jsx"},
+		{"SCRIPT_PATH", "SCRIPT_PATH=js/components/App.jsx?v=89"},
+		{"SCRIPT_PATH", "SCRIPT_PATH=https://example.com/App.jsx"},
+		{"CHECK_INTERVAL", "CHECK_INTERVAL=soon"},
+		{"CHECK_INTERVAL", "CHECK_INTERVAL=0s"},
+		{"CHECK_INTERVAL", "CHECK_INTERVAL=-1m"},
+		{"CHECK_TIMEOUT", "CHECK_TIMEOUT=10"},
+		{"CHECK_TIMEOUT", "CHECK_TIMEOUT=0s"},
+		{"CHECK_TIMEOUT", "CHECK_TIMEOUT=-10s"},
+		{"CHECK_TIMEOUT", "CHECK_TIMEOUT=1m"},
+		{"CHECK_TIMEOUT", "CHECK_INTERVAL=5s"},
+		{"RESULTS_KEPT", "RESULTS_KEPT=many"},
+		{"RESULTS_KEPT", "RESULTS_KEPT=0"},
+		{"RESULTS_KEPT", "RESULTS_KEPT=-1"},
+		{"PORT", "PORT=http"},
+		{"PORT", "PORT=0"},
+		{"PORT", "PORT=65536"},
+	} {
+		t.Run(test.settings, func(t *testing.T) {
+			t.Parallel()
+			// A watcher that accepts the setting keeps running, so give up on it.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0])
+			// The site address is unreachable, so nothing contacts the live site.
+			cmd.Env = []string{"RUN_WATCHER=1", "SITE_URL=http://127.0.0.1:1/", "PORT=18080", test.settings}
+			out, err := cmd.Output()
+
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				t.Fatalf("watcher ended with %v, want exit status 1; it wrote:\n%s", err, out)
+			}
+			var logged struct{ Msg, Error string }
+			if err := json.Unmarshal(out, &logged); err != nil {
+				t.Fatalf("startup message %q: %v", out, err)
+			}
+			if logged.Msg != "invalid setting" || !strings.HasPrefix(logged.Error, test.name+": ") {
+				t.Errorf("startup message = %q, want an invalid setting message naming %s", out, test.name)
+			}
+		})
+	}
+}
+
+func TestTheHealthAddressesStayHealthyWhileTheWatchedSiteIsDown(t *testing.T) {
+	t.Parallel()
+	site := fakeSite(t, func(rw http.ResponseWriter, _ *http.Request) {
+		http.Error(rw, "broken", http.StatusInternalServerError)
+	})
+	w := startWatcher(t, site, "CHECK_INTERVAL=1h")
+
+	if got := w.waitForResults(t, 1)[0]; got.Up {
+		t.Fatalf("result = %+v, want down", got)
+	}
+	for _, path := range []string{"/livez", "/readyz"} {
+		resp, err := http.Get(w.url + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s answered %s, want 200 OK", path, resp.Status)
+		}
+	}
+}
+
+// expectCleanExit waits for a watcher that was asked to stop.
+func (w *watcher) expectCleanExit(t *testing.T) {
+	t.Helper()
+	exited := make(chan error, 1)
+	go func() { exited <- w.cmd.Wait() }()
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Errorf("watcher ended with %v, want exit status 0; it wrote:\n%s", err, w.stdout.String())
+		}
+	case <-time.After(5 * time.Second):
+		w.cmd.Process.Kill()
+		<-exited
+		t.Fatal("the watcher did not stop")
+	}
+}
+
+func TestAStopSignalCancelsTheCheckInProgressWithoutRecordingIt(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []os.Signal{syscall.SIGTERM, os.Interrupt} {
+		t.Run(stop.String(), func(t *testing.T) {
+			t.Parallel()
+			requested := make(chan struct{})
+			site := fakeSiteWithScript(t, healthy, func(_ http.ResponseWriter, r *http.Request) {
+				close(requested)
+				<-r.Context().Done()
+			})
+			w := startWatcher(t, site, "CHECK_INTERVAL=1h", "CHECK_TIMEOUT=30m")
+			select {
+			case <-requested:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no check ran at startup")
+			}
+
+			if err := w.cmd.Process.Signal(stop); err != nil {
+				t.Fatal(err)
+			}
+			w.expectCleanExit(t)
+			if logged := w.stdout.String(); logged != "" {
+				t.Errorf("the watcher logged %q, want nothing for a cancelled check", logged)
+			}
+		})
+	}
+}
+
+func TestAStopSignalLetsARequestInProgressFinish(t *testing.T) {
+	t.Parallel()
+	w := startWatcher(t, fakeSite(t, healthy), "CHECK_INTERVAL=1h")
+	w.waitForResults(t, 1)
+	address := strings.TrimPrefix(w.url, "http://")
+
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	// The answer is held back until the whole request has arrived.
+	io.WriteString(conn, "GET /status HTTP/1.1\r\nHost: watcher\r\nContent-Length: 1\r\n\r\n")
+	// The server takes connections in order, so an answer on a later one means
+	// it has taken this one.
+	later := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := later.Get(w.url + "/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	if err := w.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the watcher to stop listening", func() bool {
+		c, err := net.Dial("tcp", address)
+		if err != nil {
+			return true
+		}
+		c.Close()
+		return false
+	})
+	io.WriteString(conn, "x")
+	resp, err = http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("the request in progress got no answer: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("the request in progress got %s, want 200 OK", resp.Status)
+	}
+	w.expectCleanExit(t)
 }

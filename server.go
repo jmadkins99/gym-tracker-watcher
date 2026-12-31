@@ -11,5 +11,10 @@ func handler(results *results) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(results.list())
 	})
+	// Liveness and readiness say only that the watcher can answer. Neither looks
+	// at the results, so a watched site that is down never restarts the watcher.
+	ok := func(http.ResponseWriter, *http.Request) {}
+	mux.HandleFunc("GET /livez", ok)
+	mux.HandleFunc("GET /readyz", ok)
 	return mux
 }
