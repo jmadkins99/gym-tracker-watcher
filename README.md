@@ -7,8 +7,8 @@ A small Go service, running on Kubernetes, that checks once a minute whether
 page takes to load. Prometheus keeps the history, and a Grafana dashboard shows
 uptime, load time and an objective: 99% of checks succeed over 7 days.
 
-A successful check proves that the page and its main script load, not that the
-app works in a browser.
+A successful check proves that the page and its main script load, not that
+gym-tracker works in a browser.
 
 CI runs on pull requests only, so the badge shows the latest pull request run,
 not the state of `main`.

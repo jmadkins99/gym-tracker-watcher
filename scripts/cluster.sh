@@ -107,8 +107,9 @@ check_up services/watcher:http
 
 step "Delete the watcher pod and check that its replacement resumes checking"
 delete_pod watcher
-# Results are held in memory, so any result here is one the new pod made.
-check_up "pods/$new:8080"
+# The old pod is gone and results are held in memory, so any result here is one
+# the new pod made.
+check_up services/watcher:http
 
 step "Check that Prometheus is collecting the watcher's metrics"
 api=services/prometheus:http/proxy/api/v1

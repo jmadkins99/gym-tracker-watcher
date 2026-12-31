@@ -24,7 +24,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "A successful check proves that the page and its main script load, **not that the app works in a browser**. The seven-day numbers count only the checks that ran, and are estimates from how much Prometheus saw the counters go up."
+        "content": "A successful check proves that the page and its main script load, **not that gym-tracker works in a browser**. The seven-day numbers count only the checks that ran, and are estimates from how much Prometheus saw the counters go up."
       }
     },
     {
@@ -385,7 +385,7 @@
       "id": 7,
       "type": "state-timeline",
       "title": "Uptime: when checks failed",
-      "description": "A gap means no check ran, as when the PC is off.",
+      "description": "A gap usually means no check ran, as when the PC is off. It can also be the first check after a restart, even a failed one.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
