@@ -10,8 +10,8 @@ uptime, load time and an objective: 99% of checks succeed over 7 days.
 A successful check proves that the page and its main script load, not that
 gym-tracker works in a browser.
 
-CI runs on pull requests only, so the badge shows the latest pull request run,
-not the state of `main`.
+The badge shows the latest pull request run of CI, not the state of `main`,
+whose tests run in the Publish workflow.
 
 ```mermaid
 flowchart LR
