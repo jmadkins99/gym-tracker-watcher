@@ -1,27 +1,6 @@
 # Prometheus, which collects the watcher's metrics and keeps their history.
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: prometheus
-data:
-  prometheus.yml: |
-    global:
-      # Shorter than the watcher's CHECK_INTERVAL.
-      scrape_interval: 15s
-      evaluation_interval: 15s
-    # The objective's queries, from prometheus/rules.yml. The cluster script
-    # makes the prometheus-rules ConfigMap from that file.
-    rule_files: [/etc/prometheus-rules/rules.yml]
-    storage:
-      tsdb:
-        retention:
-          time: 15d
-    scrape_configs:
-      - job_name: watcher
-        # The Service, not the pod, so a replaced pod keeps the same labels.
-        static_configs:
-          - targets: ["watcher:8080"]
----
+# The cluster script makes the prometheus ConfigMap, which holds
+# prometheus/prometheus.yml, and the prometheus-push Secret.
 # The history. It outlives the pod, and goes when the cluster is deleted.
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -100,6 +79,10 @@ spec:
               readOnly: true
             - name: data
               mountPath: /prometheus
+            # The user and token Prometheus pushes with.
+            - name: push
+              mountPath: /etc/prometheus-push
+              readOnly: true
       volumes:
         - name: config
           configMap:
@@ -110,6 +93,11 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: prometheus
+        # There is none while the push is off.
+        - name: push
+          secret:
+            secretName: prometheus-push
+            optional: true
 ---
 apiVersion: v1
 kind: Service

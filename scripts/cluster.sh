@@ -2,6 +2,8 @@
 # Tests the objective's queries, deploys the watcher, Prometheus and Grafana to
 # their kind cluster, creating the cluster if needed, and checks that they work.
 # It exits with an error if any check fails. It never deletes the cluster.
+# With a grafana-cloud.env file, Prometheus also pushes the watcher's metrics to
+# Grafana Cloud, and the script checks that they arrive.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -15,6 +17,25 @@ k() { kubectl --context "kind-$cluster" --namespace default "$@"; }
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf 'FAILED: %s\n' "$*" >&2; exit 1; }
 trap 'printf "FAILED: line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+
+# The push's settings and tokens. They are never exported, printed or put in a
+# command's arguments, which other processes can read.
+cloud_file=grafana-cloud.env
+push=
+declare -A cloud=()
+if [[ -f $cloud_file ]]; then
+	# Read, not sourced, so that a mistake in it can't run or be printed.
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		[[ $line == GRAFANA_CLOUD_*=* ]] && cloud[${line%%=*}]=${line#*=}
+	done <"$cloud_file"
+	missing=
+	for name in GRAFANA_CLOUD_{PUSH_URL,QUERY_URL,USERNAME,PUSH_TOKEN,READ_TOKEN}; do
+		[[ -n ${cloud[$name]:-} ]] || missing+=" $name"
+	done
+	[[ -z $missing ]] || fail "$cloud_file has no value for:$missing"
+	push=yes
+fi
 
 # wait_for TRIES WHAT COMMAND... runs the command about once a second until it
 # succeeds. It counts tries because WSL's clock can jump, which makes elapsed
@@ -69,6 +90,28 @@ read_prometheus() {
 # configmap NAME FILE puts the file in a ConfigMap, where a pod can read it.
 configmap() { k create configmap "$1" --from-file="$2" --dry-run=client -o yaml | k apply -f -; }
 
+# prometheus_config prints Prometheus's configuration, with the push if it is on.
+prometheus_config() {
+	cat prometheus/prometheus.yml
+	if [[ -n $push ]]; then
+		local remote_write
+		remote_write=$(<prometheus/remote_write.yml)
+		printf '%s\n' "${remote_write//GRAFANA_CLOUD_PUSH_URL/${cloud[GRAFANA_CLOUD_PUSH_URL]}}"
+	fi
+}
+
+# read_cloud QUERY succeeds once Grafana Cloud has a result for the query, and
+# puts what it answered with in $status.
+read_cloud() {
+	local answer
+	# The token goes to curl on its standard input.
+	answer=$(printf 'user = "%s:%s"\n' "${cloud[GRAFANA_CLOUD_USERNAME]}" "${cloud[GRAFANA_CLOUD_READ_TOKEN]}" |
+		curl --silent --config - --max-time 10 --write-out '\n%{http_code}' --data-urlencode "query=$1" \
+			"${cloud[GRAFANA_CLOUD_QUERY_URL]}/api/v1/query") || true
+	status="HTTP ${answer##*$'\n'}"
+	[[ $answer == *'"value":['* ]]
+}
+
 step "Test the objective's queries with known numbers"
 docker run --rm --entrypoint promtool --volume "$PWD/prometheus:/rules:ro" "$prometheus_image" test rules /rules/rules_test.yml
 
@@ -92,6 +135,18 @@ kind load docker-image "$image" --name "$cluster"
 step "Deploy"
 configmap prometheus-rules prometheus/rules.yml
 configmap grafana-dashboard grafana/dashboard.json
+configmap prometheus prometheus.yml=<(prometheus_config)
+if [[ -n $push ]]; then
+	# Server-side, so that no annotation keeps a second copy of the token.
+	k create secret generic prometheus-push \
+		--from-file=username=<(printf %s "${cloud[GRAFANA_CLOUD_USERNAME]}") \
+		--from-file=password=<(printf %s "${cloud[GRAFANA_CLOUD_PUSH_TOKEN]}") \
+		--dry-run=client -o yaml | k apply --server-side -f -
+	echo "The push to Grafana Cloud is on"
+else
+	k delete secret prometheus-push --ignore-not-found
+	echo "The push to Grafana Cloud is off: there is no $cloud_file"
+fi
 k apply -f k8s/
 # The image tag never changes, and a changed ConfigMap doesn't restart pods, so
 # only a restart is sure to run what was just built and applied.
@@ -100,6 +155,8 @@ k rollout restart deployment/watcher deployment/prometheus deployment/grafana
 k rollout status deployment/watcher --timeout=90s
 # The first time, this pulls Prometheus's image.
 k rollout status deployment/prometheus --timeout=5m
+# By the clock the samples are stamped with, which the cluster shares.
+deployed=$(date +%s)
 k rollout status deployment/grafana --timeout=5m
 
 step "Check that /status shows a successful check of the live site"
@@ -189,4 +246,14 @@ expect 403 "A visitor deletes the dashboard" -X DELETE "$address/api/dashboards/
 expect 403 "The default admin password reads the settings" -u admin:admin "$address/api/admin/settings"
 expect 400 "The default admin password signs in" -H "$json" -d '{"user":"admin","password":"admin"}' "$address/login"
 
-step "PASSED"
+if [[ -n $push ]]; then
+	step "Check that a sample from after the deployment has reached Grafana Cloud"
+	status='no answer'
+	wait_for 30 "a new sample in Grafana Cloud (the local checks passed; see kubectl logs deployment/prometheus)" \
+		read_cloud "timestamp(up{job=\"watcher\"}) > $deployed"
+	status=
+	echo "Grafana Cloud has a sample from after the deployment"
+	step "PASSED"
+else
+	step "PASSED, with the push to Grafana Cloud off"
+fi
