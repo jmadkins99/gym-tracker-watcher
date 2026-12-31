@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: watcher
+spec:
+  # Each copy keeps its own results, so there is only ever one.
+  replicas: 1
+  # Stop the old pod before starting the new one, so two never check at once.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: watcher
+  template:
+    metadata:
+      labels:
+        app: watcher
+    spec:
+      # The watcher never talks to the Kubernetes API.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: watcher
+          image: gym-tracker-watcher:dev
+          # The image is loaded straight into kind. There is no registry to pull
+          # it from.
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef:
+                name: watcher
+          ports:
+            - name: http
+              containerPort: 8080
+          # Neither probe depends on whether the watched site is up.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]

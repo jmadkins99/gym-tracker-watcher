@@ -4,13 +4,50 @@ A small Go service, running on Kubernetes, that checks whether
 [gym-tracker](https://jmadkins99.github.io/gym-tracker/) is up and how fast it
 loads.
 
-**Status:** planned. Nothing is built yet.
+**Status:** stage 1 is built: the watcher runs on the cluster. Stage 2 is not
+started.
 
 ## What it will do
 
 Once a minute, it checks that the live page and its main script load, and how
 long the page takes. It logs every check and serves the recent results as JSON
 at `/status`.
+
+## Run it
+
+In Ubuntu on WSL, with Docker, kubectl and kind installed and your user in the
+`docker` group, run this from the repo:
+
+```sh
+./scripts/cluster.sh
+```
+
+It creates the kind cluster `gym-tracker-watcher` if needed, or starts it if it
+is stopped. It then builds the image, deploys the watcher and checks that it
+works, which includes deleting its pod once.
+
+To read `/status`, forward a port and open <http://localhost:8080/status>:
+
+```sh
+kubectl --context kind-gym-tracker-watcher port-forward service/watcher 8080:8080
+```
+
+The settings are in [k8s/configmap.yaml](k8s/configmap.yaml). After changing
+one, apply it and restart the watcher, which also empties `/status`:
+
+```sh
+kubectl --context kind-gym-tracker-watcher apply -f k8s/configmap.yaml
+kubectl --context kind-gym-tracker-watcher rollout restart deployment/watcher
+```
+
+WSL stops Ubuntu, and the cluster with it, soon after its last terminal closes,
+so keep one open for as long as the watcher should check.
+
+To delete the cluster:
+
+```sh
+kind delete cluster --name gym-tracker-watcher
+```
 
 ## Why Kubernetes?
 

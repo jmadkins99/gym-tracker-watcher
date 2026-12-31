@@ -1,0 +1,14 @@
+# The watcher's settings. Pods read them when they start, so restart the watcher
+# after changing one.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: watcher
+data:
+  SITE_URL: https://jmadkins99.github.io/gym-tracker/
+  SCRIPT_PATH: js/components/App.jsx
+  CHECK_INTERVAL: 1m
+  CHECK_TIMEOUT: 10s
+  RESULTS_KEPT: "100"
+  # Change containerPort in deployment.yaml along with this.
+  PORT: "8080"
