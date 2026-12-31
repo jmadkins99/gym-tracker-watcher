@@ -1,0 +1,39 @@
+name: Publish
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    # A second run for the same commit waits, then finds the image published.
+    concurrency:
+      group: publish-${{ github.sha }}
+      cancel-in-progress: false
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}:${{ github.sha }}
+      REGISTRY_USER: ${{ github.actor }}
+      REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check whether this commit's image is already published
+        id: check
+        run: bash scripts/image-published.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA" >>"$GITHUB_OUTPUT"
+      - name: Build and publish
+        if: steps.check.outputs.published == 'false'
+        run: |
+          echo "$REGISTRY_PASSWORD" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
+          # The source label links the package to this repository.
+          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --tag "$IMAGE" .
+          docker push "$IMAGE"
