@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -698,4 +699,106 @@ func TestAStopSignalLetsARequestInProgressFinish(t *testing.T) {
 		t.Errorf("the request in progress got %s, want 200 OK", resp.Status)
 	}
 	w.expectCleanExit(t)
+}
+
+// metrics reads /metrics and returns the value of each series.
+func (w *watcher) metrics(t *testing.T) map[string]float64 {
+	t.Helper()
+	resp, err := http.Get(w.url + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain") {
+		t.Fatalf("/metrics answered %s as %q", resp.Status, resp.Header.Get("Content-Type"))
+	}
+	series := map[string]float64{}
+	for line := range strings.Lines(string(body)) {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		name, text, _ := strings.Cut(strings.TrimSpace(line), " ")
+		value, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			t.Fatalf("metrics line %q: %v", line, err)
+		}
+		series[name] = value
+	}
+	return series
+}
+
+const (
+	succeededChecks = `watcher_checks_total{result="succeeded"}`
+	failedChecks    = `watcher_checks_total{result="failed"}`
+	loadTimeCount   = "watcher_page_load_time_seconds_count"
+	loadTimeSum     = "watcher_page_load_time_seconds_sum"
+)
+
+func TestBothCheckCountersStartAtZero(t *testing.T) {
+	t.Parallel()
+	site := fakeSite(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	w := startWatcher(t, site, "CHECK_INTERVAL=1h", "CHECK_TIMEOUT=30m")
+
+	got := w.metrics(t)
+	for _, name := range []string{succeededChecks, failedChecks, loadTimeCount} {
+		if value, ok := got[name]; !ok || value != 0 {
+			t.Errorf("%s = %v (present: %v), want 0 before any check finishes", name, value, ok)
+		}
+	}
+}
+
+func TestTheMetricsMatchTheResults(t *testing.T) {
+	// In turn: a page that doesn't load, a page that loads but counts as a
+	// failure, and then a healthy page.
+	var seen requests
+	site := fakeSite(t, func(rw http.ResponseWriter, r *http.Request) {
+		seen.record()
+		switch len(seen.all()) {
+		case 1:
+			http.Error(rw, "broken", http.StatusInternalServerError)
+		case 2:
+			io.WriteString(rw, page())
+		default:
+			time.Sleep(100 * time.Millisecond) // long enough to add up in the sum
+			healthy(rw, r)
+		}
+	})
+	w := startWatcher(t, site, "CHECK_INTERVAL=400ms", "CHECK_TIMEOUT=300ms")
+	w.waitForResults(t, 4)
+
+	// Read the metrics between two readings of /status that agree, so that no
+	// check finished in between.
+	var results []shownResult
+	var got map[string]float64
+	waitFor(t, "a reading between checks", func() bool {
+		before, _ := w.status(t)
+		got = w.metrics(t)
+		var after string
+		after, results = w.status(t)
+		return before == after
+	})
+
+	var succeeded, failed, loaded, seconds float64
+	for _, r := range results {
+		if r.Up {
+			succeeded++
+		} else {
+			failed++
+		}
+		if r.LoadTimeMs != nil {
+			loaded++
+			seconds += float64(*r.LoadTimeMs) / 1000
+		}
+	}
+	for name, want := range map[string]float64{
+		succeededChecks: succeeded, failedChecks: failed, loadTimeCount: loaded, loadTimeSum: seconds,
+	} {
+		if diff := got[name] - want; diff > 1e-9 || diff < -1e-9 {
+			t.Errorf("%s = %v, want %v for the results %+v", name, got[name], want, results)
+		}
+	}
 }

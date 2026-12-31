@@ -15,7 +15,7 @@ import (
 
 // runChecks checks the watched site at once and then on every interval. It runs
 // the checks one after another, so they never overlap. It returns when ctx ends.
-func runChecks(ctx context.Context, s settings, results *results, logger *slog.Logger) {
+func runChecks(ctx context.Context, s settings, results *results, metrics *metrics, logger *slog.Logger) {
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
@@ -25,6 +25,7 @@ func runChecks(ctx context.Context, s settings, results *results, logger *slog.L
 			return
 		}
 		results.add(r)
+		metrics.add(r)
 		logger.LogAttrs(ctx, slog.LevelInfo, "check", r.logAttrs()...)
 
 		select {

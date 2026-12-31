@@ -25,15 +25,16 @@ func main() {
 	defer stop()
 
 	results := newResults(settings.resultsKept)
+	metrics := newMetrics()
 	checksStopped := make(chan struct{})
 	go func() {
 		defer close(checksStopped)
-		runChecks(ctx, settings, results, logger)
+		runChecks(ctx, settings, results, metrics, logger)
 	}()
 
 	server := &http.Server{
 		Addr:         ":" + settings.port,
-		Handler:      handler(results),
+		Handler:      handler(results, metrics),
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  time.Minute,

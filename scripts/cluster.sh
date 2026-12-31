@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Deploys the watcher to its kind cluster, creating the cluster if needed, and
-# checks that it works. It exits with an error if any check fails. It never
+# Deploys the watcher and Prometheus to their kind cluster, creating the cluster
+# if needed, and checks that they work. It exits with an error if any check fails. It never
 # deletes the cluster.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -44,7 +44,25 @@ check_up() {
 	status=
 }
 
-watcher_pods() { k get pods -l app=watcher --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'; }
+# running_pods APP prints the names of the app's running pods.
+running_pods() { k get pods -l "app=$1" --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'; }
+
+# delete_pod APP deletes the app's pod, waits for its replacement to be ready and
+# puts the replacement's name in $new.
+delete_pod() {
+	local app=$1 old
+	old=$(running_pods "$app")
+	k delete pod "$old" --timeout=60s
+	replaced() { new=$(running_pods "$app") && [[ -n $new && $new != "$old" ]]; }
+	wait_for 60 "a replacement $app pod" replaced
+	k wait --for=condition=Ready "pod/$new" --timeout=60s
+}
+
+# read_prometheus PATH PATTERN puts what Prometheus's API answers at PATH, under
+# a Service or pod, in $status, and succeeds once it matches the pattern.
+read_prometheus() {
+	status=$(k get --raw "/api/v1/namespaces/default/$1" 2>&1) && [[ $status =~ $2 ]]
+}
 
 step "Cluster $cluster"
 if [[ -z $(kind get nodes --name "$cluster" 2>/dev/null) ]]; then
@@ -67,19 +85,45 @@ step "Deploy"
 k apply -f k8s/
 # The image tag never changes, and a changed ConfigMap doesn't restart pods, so
 # only a restart is sure to run what was just built and applied.
-k rollout restart deployment/watcher
+# Nor does a changed Prometheus configuration.
+k rollout restart deployment/watcher deployment/prometheus
 k rollout status deployment/watcher --timeout=90s
+# The first time, this pulls Prometheus's image.
+k rollout status deployment/prometheus --timeout=5m
 
 step "Check that /status shows a successful check of the live site"
 check_up services/watcher:http
 
 step "Delete the watcher pod and check that its replacement resumes checking"
-old=$(watcher_pods)
-k delete pod "$old" --timeout=60s
-replaced() { new=$(watcher_pods) && [[ -n $new && $new != "$old" ]]; }
-wait_for 60 "a replacement pod" replaced
-k wait --for=condition=Ready "pod/$new" --timeout=60s
+delete_pod watcher
 # Results are held in memory, so any result here is one the new pod made.
 check_up "pods/$new:8080"
+
+step "Check that Prometheus is collecting the watcher's metrics"
+api=services/prometheus:http/proxy/api/v1
+# What Prometheus is scraping now, whatever its history holds.
+target='"scrapeUrl":"http://watcher:8080/metrics",.*"health":"up"'
+status='no answer'
+wait_for 90 "Prometheus to scrape the watcher" read_prometheus "$api/targets?state=active" "$target"
+echo "Prometheus scrapes http://watcher:8080/metrics"
+# The successful checks it has stored, ending with the newest sample: its time in
+# seconds and its value.
+series='watcher_checks_total%7Bjob%3D%22watcher%22%2Cresult%3D%22succeeded%22%7D%5B5m%5D'
+newest='\[([0-9.]+),"([1-9][0-9]*)"\]\]'
+wait_for 90 "a sample of a successful check in Prometheus" read_prometheus "$api/query?query=$series" "$newest"
+at=${BASH_REMATCH[1]}
+sample="[$at,\"${BASH_REMATCH[2]}\"]"
+status=
+echo "A sample of watcher_checks_total{result=\"succeeded\"}: $sample"
+
+step "Delete the Prometheus pod and check that its history is still there"
+delete_pod prometheus
+# Asking as of the sample's own time finds it whatever the clock says now, and
+# only the history holds a sample with that time.
+kept() { status=$(k get --raw "/api/v1/namespaces/default/pods/$new:9090/proxy/api/v1/query?query=$series&time=$at" 2>&1) && [[ $status == *"$sample"* ]]; }
+status='no answer'
+wait_for 30 "the sample $sample from before the deletion" kept
+status=
+echo "The replacement pod still has $sample"
 
 step "PASSED"

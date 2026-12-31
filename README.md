@@ -4,8 +4,9 @@ A small Go service, running on Kubernetes, that checks whether
 [gym-tracker](https://jmadkins99.github.io/gym-tracker/) is up and how fast it
 loads.
 
-**Status:** stage 1 is built: the watcher runs on the cluster. Stage 2 is not
-started.
+**Status:** stage 1 is built, and so is the first part of stage 2: the watcher
+runs on the cluster and Prometheus collects its metrics. Grafana and the
+objective are not built.
 
 ## What it will do
 
@@ -23,14 +24,23 @@ In Ubuntu on WSL, with Docker, kubectl and kind installed and your user in the
 ```
 
 It creates the kind cluster `gym-tracker-watcher` if needed, or starts it if it
-is stopped. It then builds the image, deploys the watcher and checks that it
-works, which includes deleting its pod once.
+is stopped. It then builds the image, deploys the watcher and Prometheus, and
+checks that they work, which includes deleting each one's pod once.
 
 To read `/status`, forward a port and open <http://localhost:8080/status>:
 
 ```sh
 kubectl --context kind-gym-tracker-watcher port-forward service/watcher 8080:8080
 ```
+
+To open Prometheus, forward its port and open <http://localhost:9090>:
+
+```sh
+kubectl --context kind-gym-tracker-watcher port-forward service/prometheus 9090:9090
+```
+
+It keeps 15 days of history, which survives its pod being replaced. Deleting the
+cluster deletes the history.
 
 The settings are in [k8s/configmap.yaml](k8s/configmap.yaml). After changing
 one, apply it and restart the watcher, which also empties `/status`:
