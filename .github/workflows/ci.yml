@@ -1,6 +1,7 @@
 name: CI
 
-on: pull_request
+# Publish calls this too, to run the same tests on main.
+on: [pull_request, workflow_call]
 
 permissions:
   contents: read
