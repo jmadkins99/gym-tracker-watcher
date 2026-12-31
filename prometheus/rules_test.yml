@@ -1,0 +1,123 @@
+# Tests the objective's queries with known numbers: scripts/cluster.sh runs them
+# with "promtool test rules". Each series starts at zero, so increase finds
+# exactly how much it went up.
+rule_files: [rules.yml]
+evaluation_interval: 1m
+# The budget's arithmetic is in floating point.
+fuzzy_compare: true
+
+tests:
+  - name: a mix of successes and failures
+    interval: 1m
+    input_series:
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: 0+1x199
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: 0x198 1
+    promql_expr_test:
+      # 199 successes and 1 failure: half of the 1% allowed has been used.
+      - expr: watcher:checks:increase7d
+        eval_time: 199m
+        exp_samples: [{labels: "watcher:checks:increase7d", value: 200}]
+      - expr: watcher:check_success:ratio7d
+        eval_time: 199m
+        exp_samples: [{labels: "watcher:check_success:ratio7d", value: 0.995}]
+      - expr: watcher:error_budget_remaining:ratio7d
+        eval_time: 199m
+        exp_samples: [{labels: "watcher:error_budget_remaining:ratio7d", value: 0.5}]
+
+  - name: more failures than allowed leave less than nothing
+    interval: 1m
+    input_series:
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: 0+1x97 97x2
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: 0x97 1 2 3
+    promql_expr_test:
+      # 3 failures in 100 checks, where 1 is allowed: the budget is spent 3 times.
+      - expr: watcher:check_success:ratio7d
+        eval_time: 100m
+        exp_samples: [{labels: "watcher:check_success:ratio7d", value: 0.97}]
+      - expr: watcher:error_budget_remaining:ratio7d
+        eval_time: 100m
+        exp_samples: [{labels: "watcher:error_budget_remaining:ratio7d", value: -2}]
+
+  - name: a watcher restart resets its counters
+    interval: 1m
+    input_series:
+      # Both fall back to zero when the watcher's pod is replaced.
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: 0+1x59 0+1x39
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: 0x29 1x30 0x19 1x20
+    promql_expr_test:
+      # 59 and 39 successes, and 1 failure on each side of the restart.
+      - expr: watcher:checks:increase7d
+        eval_time: 99m
+        exp_samples: [{labels: "watcher:checks:increase7d", value: 100}]
+      - expr: watcher:check_success:ratio7d
+        eval_time: 99m
+        exp_samples: [{labels: "watcher:check_success:ratio7d", value: 0.98}]
+
+  - name: time with the PC off adds nothing
+    interval: 1m
+    input_series:
+      # An hour of checks, a day with no samples at all, and 40 more minutes
+      # from a watcher that started again.
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: 0+1x60 _x1440 0+1x38 38
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: 0x60 _x1440 0x38 1
+    promql_expr_test:
+      - expr: watcher:checks:increase7d
+        eval_time: 1540m
+        exp_samples: [{labels: "watcher:checks:increase7d", value: 99}]
+      - expr: watcher:check_success:ratio7d
+        eval_time: 1540m
+        exp_samples: [{labels: "watcher:check_success:ratio7d", value: 0.9898989898989899}]
+
+  - name: only the last 7 days count
+    interval: 1h
+    input_series:
+      # 5 failures in the first hour, then 9 days of successes.
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: 0+60x216
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: 0 5x215
+    promql_expr_test:
+      # 7 days of 60 checks an hour.
+      - expr: watcher:checks:increase7d
+        eval_time: 216h
+        exp_samples: [{labels: "watcher:checks:increase7d", value: 10080}]
+      - expr: watcher:check_success:ratio7d
+        eval_time: 216h
+        exp_samples: [{labels: "watcher:check_success:ratio7d", value: 1}]
+
+  - name: no data gives no result
+    interval: 1m
+    input_series: []
+    promql_expr_test:
+      - expr: watcher:checks:increase7d
+        eval_time: 10m
+        exp_samples: []
+      - expr: watcher:check_success:ratio7d
+        eval_time: 10m
+        exp_samples: []
+      - expr: watcher:error_budget_remaining:ratio7d
+        eval_time: 10m
+        exp_samples: []
+
+  - name: no finished check yet gives no result, not 0% or 100%
+    interval: 1m
+    input_series:
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: 0x10
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: 0x10
+    promql_expr_test:
+      - expr: watcher:check_success:ratio7d
+        eval_time: 10m
+        exp_samples: []
+      - expr: watcher:error_budget_remaining:ratio7d
+        eval_time: 10m
+        exp_samples: []
