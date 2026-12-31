@@ -1,0 +1,17 @@
+global:
+  # Shorter than the watcher's CHECK_INTERVAL.
+  scrape_interval: 15s
+  evaluation_interval: 15s
+# The objective's queries, from prometheus/rules.yml. The cluster script
+# makes the prometheus-rules ConfigMap from that file, and the prometheus one
+# from this file, adding remote_write.yml when the push is on.
+rule_files: [/etc/prometheus-rules/rules.yml]
+storage:
+  tsdb:
+    retention:
+      time: 15d
+scrape_configs:
+  - job_name: watcher
+    # The Service, not the pod, so a replaced pod keeps the same labels.
+    static_configs:
+      - targets: ["watcher:8080"]
