@@ -8,6 +8,10 @@ data:
     global:
       # Shorter than the watcher's CHECK_INTERVAL.
       scrape_interval: 15s
+      evaluation_interval: 15s
+    # The objective's queries, from prometheus/rules.yml. The cluster script
+    # makes the prometheus-rules ConfigMap from that file.
+    rule_files: [/etc/prometheus-rules/rules.yml]
     storage:
       tsdb:
         retention:
@@ -91,12 +95,18 @@ spec:
             - name: config
               mountPath: /etc/prometheus
               readOnly: true
+            - name: rules
+              mountPath: /etc/prometheus-rules
+              readOnly: true
             - name: data
               mountPath: /prometheus
       volumes:
         - name: config
           configMap:
             name: prometheus
+        - name: rules
+          configMap:
+            name: prometheus-rules
         - name: data
           persistentVolumeClaim:
             claimName: prometheus

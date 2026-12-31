@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Deploys the watcher and Prometheus to their kind cluster, creating the cluster
-# if needed, and checks that they work. It exits with an error if any check fails. It never
-# deletes the cluster.
+# Tests the objective's queries, deploys the watcher, Prometheus and Grafana to
+# their kind cluster, creating the cluster if needed, and checks that they work.
+# It exits with an error if any check fails. It never deletes the cluster.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 cluster=gym-tracker-watcher
 node_image=kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 image=gym-tracker-watcher:dev
+# The image Prometheus runs as, which also holds its rule tester.
+prometheus_image=$(sed -n 's/^ *image: \(prom\/prometheus:.*\)$/\1/p' k8s/prometheus.yaml)
 
 k() { kubectl --context "kind-$cluster" --namespace default "$@"; }
 step() { printf '\n== %s\n' "$*"; }
@@ -64,6 +66,12 @@ read_prometheus() {
 	status=$(k get --raw "/api/v1/namespaces/default/$1" 2>&1) && [[ $status =~ $2 ]]
 }
 
+# configmap NAME FILE puts the file in a ConfigMap, where a pod can read it.
+configmap() { k create configmap "$1" --from-file="$2" --dry-run=client -o yaml | k apply -f -; }
+
+step "Test the objective's queries with known numbers"
+docker run --rm --entrypoint promtool --volume "$PWD/prometheus:/rules:ro" "$prometheus_image" test rules /rules/rules_test.yml
+
 step "Cluster $cluster"
 if [[ -z $(kind get nodes --name "$cluster" 2>/dev/null) ]]; then
 	kind create cluster --name "$cluster" --image "$node_image" --wait 2m
@@ -82,14 +90,17 @@ docker build --quiet --provenance=false --tag "$image" .
 kind load docker-image "$image" --name "$cluster"
 
 step "Deploy"
+configmap prometheus-rules prometheus/rules.yml
+configmap grafana-dashboard grafana/dashboard.json
 k apply -f k8s/
 # The image tag never changes, and a changed ConfigMap doesn't restart pods, so
 # only a restart is sure to run what was just built and applied.
-# Nor does a changed Prometheus configuration.
-k rollout restart deployment/watcher deployment/prometheus
+# Nor do Prometheus's configuration and rules, or Grafana's files.
+k rollout restart deployment/watcher deployment/prometheus deployment/grafana
 k rollout status deployment/watcher --timeout=90s
 # The first time, this pulls Prometheus's image.
 k rollout status deployment/prometheus --timeout=5m
+k rollout status deployment/grafana --timeout=5m
 
 step "Check that /status shows a successful check of the live site"
 check_up services/watcher:http
@@ -125,5 +136,56 @@ status='no answer'
 wait_for 30 "the sample $sample from before the deletion" kept
 status=
 echo "The replacement pod still has $sample"
+
+step "Check that Grafana has the dashboard and the objective has a value"
+grafana=services/grafana:http/proxy
+dashboard=$(k get --raw "/api/v1/namespaces/default/$grafana/api/dashboards/uid/watcher")
+[[ $dashboard == *'"provisioned":true'* ]] || fail "the dashboard is not the one from the repo's file"
+echo "Grafana has the dashboard from grafana/dashboard.json"
+# Asked through Grafana's data source, as the dashboard asks. Each name must be
+# one the dashboard shows.
+value='"value":\[[0-9.]+,"(-?[0-9][0-9.e+-]*)"\]'
+for query in watcher:check_success:ratio7d watcher:error_budget_remaining:ratio7d watcher:checks:increase7d; do
+	[[ $dashboard == *"\"expr\":\"$query\""* ]] || fail "the dashboard doesn't show $query"
+	status='no answer'
+	# A new cluster has no value until Prometheus has seen a counter go up, which
+	# takes the watcher's second check.
+	wait_for 150 "a value of $query" read_prometheus "$grafana/api/datasources/proxy/uid/prometheus/api/v1/query?query=$query" "$value"
+	echo "$query is ${BASH_REMATCH[1]}"
+done
+status=
+# What shows that the watcher has stopped.
+for query in watcher_last_check_finished_timestamp_seconds 'up%7Bjob%3D%22watcher%22%7D'; do
+	status='no answer'
+	wait_for 90 "a value of $query" read_prometheus "$grafana/api/datasources/proxy/uid/prometheus/api/v1/query?query=$query" "$value"
+	echo "${query%%%*} is ${BASH_REMATCH[1]}"
+done
+status=
+
+step "Check that viewing needs no sign-in, and that nobody can edit or sign in"
+[[ $dashboard == *'"canSave":false'* && $dashboard == *'"canEdit":false'* ]] ||
+	fail "a visitor can edit the dashboard"
+# The API server's proxy drops passwords, so these go through a port forward.
+forward=$(mktemp)
+k port-forward service/grafana :3000 >"$forward" 2>&1 &
+forward_pid=$!
+trap 'kill "$forward_pid" 2>/dev/null || true; rm -f "$forward"' EXIT
+forwarding() { [[ $(<"$forward") =~ 127\.0\.0\.1:([0-9]+) ]]; }
+wait_for 30 "a port forward to Grafana" forwarding
+address=http://127.0.0.1:${BASH_REMATCH[1]}
+# expect CODE WHAT CURL_ARGUMENTS... fails unless Grafana answers with the code.
+expect() {
+	local code=$1 what=$2 got
+	shift 2
+	got=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 "$@")
+	[[ $got == "$code" ]] || fail "$what: Grafana answered $got, not $code"
+	echo "$what: $got"
+}
+json='Content-Type: application/json'
+expect 200 "A visitor views the dashboard" "$address/api/dashboards/uid/watcher"
+expect 403 "A visitor saves a dashboard" -H "$json" -d '{"dashboard":{"title":"edited"}}' "$address/api/dashboards/db"
+expect 403 "A visitor deletes the dashboard" -X DELETE "$address/api/dashboards/uid/watcher"
+expect 403 "The default admin password reads the settings" -u admin:admin "$address/api/admin/settings"
+expect 400 "The default admin password signs in" -H "$json" -d '{"user":"admin","password":"admin"}' "$address/login"
 
 step "PASSED"

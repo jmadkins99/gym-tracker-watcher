@@ -8,8 +8,8 @@ Settled with Josh on 2026-12-29.
   whether its main script loads. Sign-in and Firestore are left out, and
   gym-tracker itself is not changed.
 - **Results:** each check is logged. `/status` serves recent results as JSON
-  from memory, so a restart loses them. There is no database, dashboard or
-  alert.
+  from memory, so a restart loses them. There is no database or alert. Stage 2
+  adds the dashboard.
 - **Defaults:** one check a minute, a 10-second timeout and the last 100
   results. All three are settings.
 - **Cluster:** a local kind cluster inside WSL.
@@ -37,9 +37,3 @@ metrics.
 - Helm, Argo CD and service mesh.
 - A Kubernetes operator that lets you declare a site to watch. It is a possible
   stage 3, once the first two are finished.
-
-## Before the cluster can run
-
-WSL can't start on Josh's PC yet. Virtualization is on in the firmware, but the
-Windows feature Virtual Machine Platform looks to be off. Turning it on needs an
-administrator command and a restart.

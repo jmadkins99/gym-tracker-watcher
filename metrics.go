@@ -12,6 +12,9 @@ type metrics struct {
 	registry *prometheus.Registry
 	checks   *prometheus.CounterVec
 	loadTime prometheus.Histogram
+	// lastFinished has no labels. It is a vector only so that the series is
+	// absent until the first check finishes, instead of saying 1970.
+	lastFinished *prometheus.GaugeVec
 }
 
 func newMetrics() *metrics {
@@ -28,8 +31,12 @@ func newMetrics() *metrics {
 			// timeout is 10.
 			Buckets: []float64{.05, .1, .15, .2, .3, .4, .5, .75, 1, 2.5, 5, 10},
 		}),
+		lastFinished: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "watcher_last_check_finished_timestamp_seconds",
+			Help: "Unix time when the last check finished.",
+		}, nil),
 	}
-	m.registry.MustRegister(m.checks, m.loadTime)
+	m.registry.MustRegister(m.checks, m.loadTime, m.lastFinished)
 	// A series that appears only at its first failure hides that failure from
 	// Prometheus's increase, so both exist from the start.
 	m.checks.WithLabelValues("succeeded")
@@ -46,6 +53,8 @@ func (m *metrics) add(r result) {
 	if r.LoadTimeMs != nil {
 		m.loadTime.Observe(float64(*r.LoadTimeMs) / 1000)
 	}
+	// add is called as soon as the check ends.
+	m.lastFinished.WithLabelValues().SetToCurrentTime()
 }
 
 func (m *metrics) handler() http.Handler {

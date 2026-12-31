@@ -802,3 +802,39 @@ func TestTheMetricsMatchTheResults(t *testing.T) {
 		}
 	}
 }
+
+const lastCheckFinished = "watcher_last_check_finished_timestamp_seconds"
+
+// unixSeconds is a time as the metrics give it.
+func unixSeconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
+
+func TestNoLastCheckTimeIsPublishedBeforeTheFirstCheckFinishes(t *testing.T) {
+	t.Parallel()
+	site := fakeSite(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	w := startWatcher(t, site, "CHECK_INTERVAL=1h", "CHECK_TIMEOUT=30m")
+
+	// A zero would show on the dashboard as a check in 1970.
+	if value, ok := w.metrics(t)[lastCheckFinished]; ok {
+		t.Errorf("%s = %v, want no series before any check finishes", lastCheckFinished, value)
+	}
+}
+
+func TestTheLastCheckTimeIsWhenTheNewestCheckFinished(t *testing.T) {
+	var seen requests
+	site := fakeSite(t, func(rw http.ResponseWriter, r *http.Request) {
+		seen.record()
+		time.Sleep(300 * time.Millisecond) // how slow the fake page is
+		http.Error(rw, "broken", http.StatusInternalServerError)
+	})
+	w := startWatcher(t, site, "CHECK_INTERVAL=600ms", "CHECK_TIMEOUT=500ms")
+
+	// A failed check finishes too, and each one moves the time on.
+	for n := 1; n <= 2; n++ {
+		w.waitForResults(t, n)
+		started := seen.all()[n-1]
+		got := w.metrics(t)[lastCheckFinished]
+		if got < unixSeconds(started.Add(300*time.Millisecond)) || got > unixSeconds(time.Now()) {
+			t.Errorf("after check %d, %s = %f, want when it finished, after %f", n, lastCheckFinished, got, unixSeconds(started))
+		}
+	}
+}
