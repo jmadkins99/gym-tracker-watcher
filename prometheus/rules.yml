@@ -26,7 +26,7 @@ groups:
     rules:
       # 1 while the site is down, 0 once a check has succeeded, and no result
       # when there is too little to judge, so that missing data never reads as a
-      # recovery.
+      # successful check.
       #
       # It looks back 3 minutes, and the alert then waits 2 more, which makes
       # about 5 minutes from the site going down to the email. Any successful

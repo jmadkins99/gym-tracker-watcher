@@ -18,17 +18,10 @@ resource "grafana_rule_group" "watcher" {
     # first successful check, which comes within about 95 seconds of the
     # connection returning, the watcher has only seen failures.
     for = "2m"
-    # Missing data, as when the PC is off, must neither start this alert nor end
-    # it. Grafana's "no data" states can't do that: KeepLast turns a pending
-    # alert into a firing one once "for" has passed, and OK resolves a firing
-    # one. So the query below never comes back empty. Without a fresh result it
-    # answers with another series, which leaves this alert's own series missing:
-    # Grafana doesn't move a pending one on, and holds a firing one open. It
-    # gives up on a missing series only after this many evaluations, 14 days of
-    # them.
-    missing_series_evals_to_resolve = 14 * 24 * 60
-    no_data_state                   = "KeepLast"
-    # A failed query says nothing about the site either.
+    # No fresh result, as when the PC is off, counts as normal: a pending
+    # alert is dropped, and a firing one ends.
+    no_data_state = "OK"
+    # A failed query says nothing about the site, so it changes nothing.
     exec_err_state = "KeepLast"
 
     data {
@@ -46,11 +39,7 @@ resource "grafana_rule_group" "watcher" {
         # what it recorded during an internet outage, the newest to have arrived
         # is an old one. 90 is less than "for", so the last result before the
         # data stops can't start the alert by being read again and again.
-        # Otherwise the answer is the other series, whose 0 alerts nobody.
-        expr = <<-EOT
-          (watcher:site_down and time() - timestamp(watcher:site_down) < 90)
-          or on() label_replace(vector(0), "data", "none", "", "")
-        EOT
+        expr = "watcher:site_down and time() - timestamp(watcher:site_down) < 90"
       })
     }
 
@@ -74,7 +63,7 @@ resource "grafana_rule_group" "watcher" {
       happened = "Every check of the watched site has failed for about 5 minutes."
       meaning  = "The site is probably down. The watcher can't tell that from a fault on its own network, so it may instead be the PC's internet connection or DNS."
       look     = "Look first: open the site on a phone with Wi-Fi off. If it loads there, check the PC's network. Each failed check's reason is in: kubectl --context kind-gym-tracker-watcher logs deployment/watcher"
-      resolved = "A check of the watched site has succeeded again. If the PC was off after the alert, nothing was watched in that time, so the site may have recovered well before now."
+      resolved = "This alert has ended, either because a check of the watched site succeeded again or because results stopped arriving, for example with the PC off. The dashboard shows which."
     }
   }
 }
@@ -92,8 +81,6 @@ resource "grafana_contact_point" "email" {
       {{ .Annotations.meaning }}
 
       {{ .Annotations.look }}
-
-      While this is open, turning the PC off does not close it.
       {{ end }}{{ range .Alerts.Resolved }}{{ .Annotations.resolved }}
       {{ end }}
     EOT
