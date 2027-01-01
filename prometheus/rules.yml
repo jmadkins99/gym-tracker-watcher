@@ -41,3 +41,49 @@ groups:
             sum(increase(watcher_checks_total{result="failed"}[3m])) > 1.5
             and sum(count_over_time(watcher_checks_total{result="failed"}[3m])) >= 9
           )
+      # 1 while failures are using up the allowed 1% much too fast, 0 if not.
+      #
+      # "Much too fast" is more than 10% of checks failing, 10 times the allowed
+      # rate: an hour of that spends 6% of a week's allowance. It has to hold
+      # over both the last hour, so that it is more than a blip, and the last 15
+      # minutes, so that it is still going on. The windows count only the checks
+      # that ran. At one a minute, a full hour takes 7 failures to pass 10%. The
+      # minimum of 5 failures (4.5, as increase gives fractions) is for when the
+      # watcher has run for less than that, so that one or two failures in a
+      # few checks don't set it off. 15 minutes takes 2 failures to pass 10%.
+      - record: watcher:failing_fast
+        expr: >-
+          (sum(increase(watcher_checks_total{result="failed"}[1h])) > bool 4.5)
+          * (
+            sum(increase(watcher_checks_total{result="failed"}[1h]))
+            / sum(increase(watcher_checks_total[1h])) > bool 0.1
+          )
+          * (
+            sum(increase(watcher_checks_total{result="failed"}[15m]))
+            / sum(increase(watcher_checks_total[15m])) > bool 0.1
+          )
+      # What the "Failing too often" alert reads: the above, held for an hour.
+      # Near 10%, failures bunch and thin out by chance, and without this the
+      # alert would start and end many times a day. So it ends about 1 hour 15
+      # minutes after the failures stop.
+      #
+      # A site that stays down passes 10% too, after about 7 minutes, so an
+      # outage that long sends "Site down" and then this. That is left so: this
+      # one says the week's allowance is going, which outlives the outage.
+      - record: watcher:failing_too_often
+        expr: max_over_time(watcher:failing_fast[1h])
+      # 1 when no check has finished in the last 3 minutes, 0 when one has. The
+      # alert then waits 2 more minutes, which makes about 5. At one check a
+      # minute, 3 minutes without one means the watcher can't be scraped, has
+      # stopped checking, or has not finished a check since it started, as its
+      # counters are then 0. It reads only how much the counters went up, not
+      # the watcher's clock, which can jump under WSL. A CHECK_INTERVAL near 3
+      # minutes or more would need a longer window.
+      #
+      # No result until Prometheus has tried 9 scrapes in those 3 minutes, which
+      # span 2, so that starting the cluster or waking the PC isn't judged
+      # before a check has had time to finish.
+      - record: watcher:broken
+        expr: >-
+          (sum(increase(watcher_checks_total[3m])) or vector(0)) == bool 0
+          and count(count_over_time(up{job="watcher"}[3m]) >= 9)
