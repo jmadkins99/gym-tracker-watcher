@@ -17,6 +17,12 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
 
+  rules:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/test-rules.sh
+
   # Needs no credentials, and never plans or applies.
   terraform:
     runs-on: ubuntu-24.04

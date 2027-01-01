@@ -24,3 +24,14 @@ variable "prometheus_datasource_uid" {
   type        = string
   default     = "grafanacloud-prom"
 }
+
+variable "alert_email" {
+  description = "Where the alerts go: the email address of a user of the stack."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = strcontains(var.alert_email, "@")
+    error_message = "Set alert_email to the email address of a user of the stack."
+  }
+}

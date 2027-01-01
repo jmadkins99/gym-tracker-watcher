@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # usage: cluster.sh [--version COMMIT | --local]
-# Tests the objective's queries, deploys the watcher, Prometheus and Grafana to
+# Tests the recording rules, deploys the watcher, Prometheus and Grafana to
 # their kind cluster, creating the cluster if needed, and checks that they work.
 # It exits with an error if any check fails. It never deletes the cluster.
 # With a grafana-cloud.env file, Prometheus also pushes the watcher's metrics to
@@ -17,8 +17,6 @@ node_image=kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e
 # Where CI publishes the watcher's image, labelled with the commit it was built
 # from.
 repository=jmadkins99/gym-tracker-watcher
-# The image Prometheus runs as, which also holds its rule tester.
-prometheus_image=$(sed -n 's/^ *image: \(prom\/prometheus:.*\)$/\1/p' k8s/prometheus.yaml)
 
 k() { kubectl --context "kind-$cluster" --namespace default "$@"; }
 step() { printf '\n== %s\n' "$*"; }
@@ -155,8 +153,8 @@ if [[ -z $local_build ]]; then
 	fi
 fi
 
-step "Test the objective's queries with known numbers"
-docker run --rm --entrypoint promtool --volume "$PWD/prometheus:/rules:ro" "$prometheus_image" test rules /rules/rules_test.yml
+step "Test the recording rules with known numbers"
+bash scripts/test-rules.sh
 
 step "Cluster $cluster"
 if [[ -z $(kind get nodes --name "$cluster" 2>/dev/null) ]]; then
