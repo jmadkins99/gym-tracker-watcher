@@ -20,3 +20,24 @@ groups:
       # when more has failed than that: -200% is three times what is allowed.
       - record: watcher:error_budget_remaining:ratio7d
         expr: 1 - (1 - watcher:check_success:ratio7d) / (1 - 0.99)
+  # What the alerts watch. Grafana Cloud only reads these results, waits and
+  # sends the email: see terraform/alerts.tf.
+  - name: alerts
+    rules:
+      # 1 while the site is down, 0 once a check has succeeded, and no result
+      # when there is too little to judge, so that missing data never reads as a
+      # recovery.
+      #
+      # It looks back 3 minutes, and the alert then waits 2 more, which makes
+      # about 5 minutes from the site going down to the email. Any successful
+      # check in those 3 minutes gives 0. Down takes two failed checks, so one,
+      # such as the first of a new cluster whose DNS isn't ready, isn't enough.
+      # It also takes 9 samples, which span 2 minutes: over less, increase can
+      # stretch one failure past 1.5.
+      - record: watcher:site_down
+        expr: >-
+          0 * (sum(increase(watcher_checks_total{result="succeeded"}[3m])) > 0)
+          or 1 + 0 * (
+            sum(increase(watcher_checks_total{result="failed"}[3m])) > 1.5
+            and sum(count_over_time(watcher_checks_total{result="failed"}[3m])) >= 9
+          )

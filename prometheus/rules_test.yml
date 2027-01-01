@@ -1,8 +1,9 @@
-# Tests the objective's queries with known numbers: scripts/cluster.sh runs them
-# with "promtool test rules". Each series starts at zero, so increase finds
+# Tests the recording rules with known numbers: scripts/test-rules.sh runs them
+# with "promtool test rules". The objective's series start at zero, so increase finds
 # exactly how much it went up.
 rule_files: [rules.yml]
-evaluation_interval: 1m
+# As often as the cluster's Prometheus.
+evaluation_interval: 15s
 # The budget's arithmetic is in floating point.
 fuzzy_compare: true
 
@@ -121,3 +122,116 @@ tests:
       - expr: watcher:error_budget_remaining:ratio7d
         eval_time: 10m
         exp_samples: []
+
+  # The site down condition. These series have a sample for each scrape, 15
+  # seconds apart, and the watcher checks once a minute: four samples a check.
+  - name: the site is down after failed checks only, until one succeeds
+    interval: 15s
+    input_series:
+      # A success a minute up to 4m, failures from 5m to 9m, a success at 10m.
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: 1x3 2x3 3x3 4x3 5x3 5x19 6x3
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: 0x19 1x3 2x3 3x3 4x3 5x3 5x3
+    promql_expr_test:
+      # One failed check so far.
+      - expr: watcher:site_down
+        eval_time: 5m
+        exp_samples: [{labels: "watcher:site_down", value: 0}]
+      - expr: watcher:site_down
+        eval_time: 6m30s
+        exp_samples: [{labels: "watcher:site_down", value: 0}]
+      # The last success has left the 3 minutes the rule looks at.
+      - expr: watcher:site_down
+        eval_time: 6m45s
+        exp_samples: [{labels: "watcher:site_down", value: 1}]
+      # Five minutes of failures.
+      - expr: watcher:site_down
+        eval_time: 9m45s
+        exp_samples: [{labels: "watcher:site_down", value: 1}]
+      # The first successful check ends it.
+      - expr: watcher:site_down
+        eval_time: 10m
+        exp_samples: [{labels: "watcher:site_down", value: 0}]
+
+  - name: failures mixed with successes are not the site being down
+    interval: 15s
+    input_series:
+      # A failure and a success in turn.
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: 1x3 1x3 2x3 2x3 3x3 3x3 4x3 4x3 5x3 5x3
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: 0x3 1x3 1x3 2x3 2x3 3x3 3x3 4x3 4x3 5x3
+    promql_expr_test:
+      - expr: watcher:site_down
+        eval_time: 5m45s
+        exp_samples: [{labels: "watcher:site_down", value: 0}]
+      - expr: watcher:site_down
+        eval_time: 8m45s
+        exp_samples: [{labels: "watcher:site_down", value: 0}]
+
+  - name: one failed first check, before a new cluster's DNS is ready
+    interval: 15s
+    input_series:
+      # Scraped before the first check ends, which fails. The next one, a minute
+      # later, succeeds.
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: 0x4 1x3 2x3
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: 0 1x3 1x3 1x3
+    promql_expr_test:
+      - expr: watcher:site_down
+        eval_time: 1m
+        exp_samples: []
+      - expr: watcher:site_down
+        eval_time: 2m
+        exp_samples: [{labels: "watcher:site_down", value: 0}]
+
+  - name: one failed check and nothing since is too little to judge
+    interval: 15s
+    input_series:
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: 0x16
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: 0 1x15
+    promql_expr_test:
+      - expr: watcher:site_down
+        eval_time: 2m30s
+        exp_samples: []
+
+  - name: too few samples to judge
+    interval: 15s
+    input_series:
+      # Only two samples so far, with a failed check between them. increase
+      # stretches that one failure to 2.5.
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: _x40 50 50
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: _x40 100 101
+    promql_expr_test:
+      - expr: watcher:site_down
+        eval_time: 10m30s
+        exp_samples: []
+
+  - name: a gap while the PC is off is neither down nor up
+    interval: 15s
+    input_series:
+      # Down when the PC goes off, for an hour. It starts again with new
+      # counters, a failed first check and then successes.
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="succeeded"}
+        values: 1x19 _x240 0x3 1x3 2x3
+      - series: watcher_checks_total{job="watcher", instance="watcher:8080", result="failed"}
+        values: 0x3 1x3 2x3 3x3 4x3 _x240 1x3 1x3 1x3
+    promql_expr_test:
+      - expr: watcher:site_down
+        eval_time: 4m45s
+        exp_samples: [{labels: "watcher:site_down", value: 1}]
+      - expr: watcher:site_down
+        eval_time: 30m
+        exp_samples: []
+      - expr: watcher:site_down
+        eval_time: 65m45s
+        exp_samples: []
+      - expr: watcher:site_down
+        eval_time: 67m
+        exp_samples: [{labels: "watcher:site_down", value: 0}]

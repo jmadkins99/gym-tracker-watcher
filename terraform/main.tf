@@ -1,4 +1,5 @@
-# The dashboard in Grafana Cloud and its public link. Run by hand, never by CI.
+# The dashboard in Grafana Cloud and its public link. The alerts are in
+# alerts.tf. Run by hand, never by CI.
 
 terraform {
   required_version = "~> 1.17"
