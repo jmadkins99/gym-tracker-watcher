@@ -13,3 +13,7 @@ The repo uses the five default triage labels: `needs-triage`, `needs-info`, `rea
 ### Domain docs
 
 The repo is single-context, with one `GLOSSARY.md` and `docs/adr/` at the root. See `docs/agents/domain.md`.
+
+## WSL
+
+Docker, kubectl and kind run only inside WSL, and Terraform runs there in its Docker image: call them from Git Bash as `MSYS_NO_PATHCONV=1 wsl bash -l /mnt/c/<script>`. Run git from Windows, since WSL's git can't read a worktree made on Windows.
