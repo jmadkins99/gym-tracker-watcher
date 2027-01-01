@@ -35,3 +35,14 @@ variable "alert_email" {
     error_message = "Set alert_email to the email address of a user of the stack."
   }
 }
+
+variable "quiet_after" {
+  description = "How long Grafana Cloud waits with no data before \"Everything quiet\". Shorten it only to set that alert off on purpose, with -var."
+  type        = string
+  default     = "72h"
+
+  validation {
+    condition     = can(regex("^[1-9][0-9]*[mh]$", var.quiet_after))
+    error_message = "Set quiet_after to a number of minutes or hours, such as 72h."
+  }
+}
