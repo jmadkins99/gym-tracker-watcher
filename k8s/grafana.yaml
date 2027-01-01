@@ -70,7 +70,7 @@ spec:
             - { name: GF_NEWS_NEWS_FEED_ENABLED, value: "false" }
             - { name: GF_SECURITY_DISABLE_GRAVATAR, value: "true" }
             - { name: GF_SNAPSHOTS_EXTERNAL_ENABLED, value: "false" }
-            # There are no alerts.
+            # The alerts are Grafana Cloud's, so there are none here.
             - { name: GF_UNIFIED_ALERTING_ENABLED, value: "false" }
             - { name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH, value: /var/lib/dashboards/dashboard.json }
             # Log only to standard output, since the image can't be written to.
