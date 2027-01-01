@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
+# usage: cluster.sh [--version COMMIT | --local]
 # Tests the objective's queries, deploys the watcher, Prometheus and Grafana to
 # their kind cluster, creating the cluster if needed, and checks that they work.
 # It exits with an error if any check fails. It never deletes the cluster.
 # With a grafana-cloud.env file, Prometheus also pushes the watcher's metrics to
 # Grafana Cloud, and the script checks that they arrive.
+# The watcher runs the image published for the checked-out commit. --version
+# runs the one published for another commit, given by its full ID, and --local
+# one built from the working tree. Everything else that is deployed always comes
+# from the working tree.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 cluster=gym-tracker-watcher
 node_image=kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
-image=gym-tracker-watcher:dev
+# Where CI publishes the watcher's image, labelled with the commit it was built
+# from.
+repository=jmadkins99/gym-tracker-watcher
 # The image Prometheus runs as, which also holds its rule tester.
 prometheus_image=$(sed -n 's/^ *image: \(prom\/prometheus:.*\)$/\1/p' k8s/prometheus.yaml)
 
@@ -17,6 +24,20 @@ k() { kubectl --context "kind-$cluster" --namespace default "$@"; }
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf 'FAILED: %s\n' "$*" >&2; exit 1; }
 trap 'printf "FAILED: line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+
+usage='usage: scripts/cluster.sh [--version COMMIT | --local]'
+local_build=
+commit=
+case "$#:${1-}" in
+0:) ;;
+1:--local) local_build=yes ;;
+2:--version)
+	commit=$2
+	[[ $commit =~ ^[0-9a-f]{40}$ ]] ||
+		fail "--version takes a full commit ID, as 'git rev-parse COMMIT' prints it, not '$commit'"
+	;;
+*) fail "$usage" ;;
+esac
 
 # The push's settings and tokens. They are never exported, printed or put in a
 # command's arguments, which other processes can read.
@@ -112,6 +133,28 @@ read_cloud() {
 	[[ $answer == *'"value":['* ]]
 }
 
+# Asked before anything on the cluster changes.
+if [[ -z $local_build ]]; then
+	step "Find the published image"
+	checked_out=
+	if [[ -z $commit ]]; then
+		commit=$(git rev-parse HEAD)
+		checked_out=yes
+	fi
+	image=ghcr.io/$repository:$commit
+	answer=$(bash scripts/image-published.sh "$repository" "$commit") ||
+		fail "couldn't ask the registry whether $image is published; the cluster is unchanged"
+	[[ $answer == published=true* ]] ||
+		fail "there is no published image $image. Only commits merged to main have one. Choose another with --version COMMIT, or build the working tree with --local"
+	digest=${answer##*digest=}
+	echo "$image is published, with digest $digest"
+	if [[ -n $checked_out ]]; then
+		changed=$(git status --porcelain -- '*.go' go.mod go.sum Dockerfile)
+		[[ -z $changed ]] ||
+			printf 'WARNING: these uncommitted changes are not in that image (--local builds them):\n%s\n' "$changed"
+	fi
+fi
+
 step "Test the objective's queries with known numbers"
 docker run --rm --entrypoint promtool --volume "$PWD/prometheus:/rules:ro" "$prometheus_image" test rules /rules/rules_test.yml
 
@@ -126,11 +169,20 @@ fi
 api_ready() { k get --raw /readyz >/dev/null 2>&1; }
 wait_for 120 "the Kubernetes API" api_ready
 
-step "Build the image and load it into the cluster"
-# Without provenance, an unchanged image keeps its ID, so reruns don't pile up
-# copies of it.
-docker build --quiet --provenance=false --tag "$image" .
-kind load docker-image "$image" --name "$cluster"
+if [[ -n $local_build ]]; then
+	step "Build the image and load it into the cluster"
+	# Without provenance, an unchanged image keeps its ID, so reruns don't pile up
+	# copies of it.
+	docker build --quiet --provenance=false --tag gym-tracker-watcher:dev .
+	# The tag is made from the ID of the image's contents, so that a tag of the
+	# same name can't stand for an older build.
+	manifest=$(docker save gym-tracker-watcher:dev | tar -xO manifest.json)
+	[[ $manifest =~ \"Config\":\"[^\"]*([0-9a-f]{64}) ]] || fail "can't find the built image's ID"
+	id=sha256:${BASH_REMATCH[1]}
+	image=gym-tracker-watcher:local-${BASH_REMATCH[1]:0:12}
+	docker tag gym-tracker-watcher:dev "$image"
+	kind load docker-image "$image" --name "$cluster"
+fi
 
 step "Deploy"
 configmap prometheus-rules prometheus/rules.yml
@@ -147,10 +199,12 @@ else
 	k delete secret prometheus-push --ignore-not-found
 	echo "The push to Grafana Cloud is off: there is no $cloud_file"
 fi
-k apply -f k8s/
-# The image tag never changes, and a changed ConfigMap doesn't restart pods, so
-# only a restart is sure to run what was just built and applied.
-# Nor do Prometheus's configuration and rules, or Grafana's files.
+for manifest in k8s/*.yaml; do
+	sed "s|image: WATCHER_IMAGE\$|image: $image|" "$manifest" | k apply -f -
+done
+# A changed ConfigMap doesn't restart pods, so only a restart is sure to run with
+# the watcher's settings, Prometheus's configuration and rules, and Grafana's
+# files as just applied.
 k rollout restart deployment/watcher deployment/prometheus deployment/grafana
 k rollout status deployment/watcher --timeout=90s
 # The first time, this pulls Prometheus's image.
@@ -158,6 +212,21 @@ k rollout status deployment/prometheus --timeout=5m
 # By the clock the samples are stamped with, which the cluster shares.
 deployed=$(date +%s)
 k rollout status deployment/grafana --timeout=5m
+
+step "Check that the watcher is running the chosen image"
+pod=$(running_pods watcher)
+named=$(k get pod "$pod" -o jsonpath='{.spec.containers[0].image}')
+[[ $named == "$image" ]] || fail "the watcher's pod names $named, not $image"
+# The name alone doesn't show what is in it, so compare what the node runs.
+running=$(k get pod "$pod" -o jsonpath='{.status.containerStatuses[0].imageID}')
+if [[ -n $local_build ]]; then
+	running_id=$(docker exec "$cluster-control-plane" crictl inspecti --output go-template --template '{{.status.id}}' "$running")
+	[[ $running_id == "$id" ]] || fail "the watcher runs image $running_id, not the one just built, $id"
+	echo "$pod runs $image, whose ID is $running_id"
+else
+	[[ $running == *"@$digest" ]] || fail "the watcher runs $running, not the published $digest"
+	echo "$pod runs $image: $running"
+fi
 
 step "Check that /status shows a successful check of the live site"
 check_up services/watcher:http
