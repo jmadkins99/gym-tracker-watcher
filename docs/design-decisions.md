@@ -28,8 +28,8 @@ metrics.
 - **Install:** Prometheus and Grafana run from plain YAML files.
 - **Dashboard:** one Grafana dashboard shows uptime, load time and the service
   level objective.
-- **Objective:** 99% of checks succeed over 7 days, counting only the time the
-  PC is on.
+- **Objective:** 99% of checks succeed over 7 days, counting only the checks
+  that ran.
 - **Alerts:** none in this stage.
 
 ## Stage 3: public dashboard, email alerts and published images
@@ -44,7 +44,8 @@ metrics.
 - **Alerts:** four, by email: the site is down, it fails too often, the watcher
   is broken, and nothing has arrived for 72 hours. The first three are judged
   by Prometheus recording rules, which have tests. Only the last treats missing
-  data as a problem, so a PC that is off for a weekend sends nothing.
+  data as a problem, so turning the PC off for a weekend raises no alert,
+  though one already firing ends and emails that it has.
 - **Terraform:** it creates the hosted dashboard, its public link and the
   alerts. It is run by hand, and its state stays on the PC.
 - **Images:** each merge to `main` publishes the watcher's image, labelled with
