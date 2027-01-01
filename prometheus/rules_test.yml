@@ -336,7 +336,7 @@ tests:
         eval_time: 180m
         exp_samples: [{labels: 'watcher:failing_too_often', value: 0}]
 
-  - name: failures from before the PC was off are not counted after it
+  - name: failures from before 4 hours with the PC off are not counted after it
     interval: 1m
     input_series:
       # Failing when the PC goes off, for 4 hours. A new watcher then fails twice.
