@@ -121,7 +121,7 @@ validity of these files but never applies them.
 The conditions are in [prometheus/rules.yml](../prometheus/rules.yml) and
 [terraform/alerts.tf](../terraform/alerts.tf). "Failing too often" emails about
 2 minutes after its condition is met. The condition is then held for an hour, so
-the alert ends about 1 hour 15 minutes after the failures stop.
+the alert ends within about 1 hour 15 minutes of the failures stopping.
 
 ## Choose the image
 
@@ -160,7 +160,7 @@ after changing one, which also empties `/status`.
 | --- | --- | --- |
 | `SITE_URL` | `https://jmadkins99.github.io/gym-tracker/` | The page to check |
 | `SCRIPT_PATH` | `js/components/App.jsx` | The main script the page must list |
-| `CHECK_INTERVAL` | `1m` | Time between checks. The alert rules assume `1m`: change their windows with it. From about `3m`, unchanged rules send false "Watcher broken" emails |
+| `CHECK_INTERVAL` | `1m` | Time between checks. The alert rules assume `1m`: change their windows with it. From about `5m`, unchanged rules send false "Watcher broken" emails |
 | `CHECK_TIMEOUT` | `10s` | Time allowed for a whole check; less than the interval |
 | `RESULTS_KEPT` | `100` | Results `/status` holds |
 | `PORT` | `8080` | Port the watcher listens on; change `containerPort` too |
