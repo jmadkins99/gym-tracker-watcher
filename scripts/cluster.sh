@@ -218,12 +218,14 @@ pod=$(running_pods watcher)
 named=$(k get pod "$pod" -o jsonpath='{.spec.containers[0].image}')
 [[ $named == "$image" ]] || fail "the watcher's pod names $named, not $image"
 # The name alone doesn't show what is in it, so compare what the node runs.
-running=$(k get pod "$pod" -o jsonpath='{.status.containerStatuses[0].imageID}')
 if [[ -n $local_build ]]; then
-	running_id=$(docker exec "$cluster-control-plane" crictl inspecti --output go-template --template '{{.status.id}}' "$running")
-	[[ $running_id == "$id" ]] || fail "the watcher runs image $running_id, not the one just built, $id"
-	echo "$pod runs $image, whose ID is $running_id"
+	# Asked of the container, as the pod only gives a name that loading made up.
+	container=$(k get pod "$pod" -o jsonpath='{.status.containerStatuses[0].containerID}')
+	running=$(docker exec "$cluster-control-plane" crictl inspect --output go-template --template '{{.status.imageId}}' "${container#containerd://}")
+	[[ $running == "$id" ]] || fail "the watcher runs image $running, not the one just built, $id"
+	echo "$pod runs $image, whose ID is $running"
 else
+	running=$(k get pod "$pod" -o jsonpath='{.status.containerStatuses[0].imageID}')
 	[[ $running == *"@$digest" ]] || fail "the watcher runs $running, not the published $digest"
 	echo "$pod runs $image: $running"
 fi
