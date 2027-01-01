@@ -120,7 +120,7 @@ prometheus_config() {
 }
 
 # read_cloud QUERY succeeds once Grafana Cloud has a result for the query, and
-# puts what it answered with in $status.
+# puts the HTTP status it answered with in $status.
 read_cloud() {
 	local answer
 	# The token goes to curl on its standard input.
