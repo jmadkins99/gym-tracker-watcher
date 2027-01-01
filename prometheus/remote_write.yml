@@ -1,0 +1,17 @@
+# The push to Grafana Cloud, which the cluster script adds to prometheus.yml
+# when there is a grafana-cloud.env, putting that file's address here.
+remote_write:
+  - url: "GRAFANA_CLOUD_PUSH_URL"
+    basic_auth:
+      username_file: /etc/prometheus-push/username
+      password_file: /etc/prometheus-push/password
+    # Only what the dashboard and alerts read is sent: the series named here,
+    # and everything the watcher: recording rules in rules.yml record, except
+    # watcher:failing_fast, which only another of those rules reads.
+    write_relabel_configs:
+      - source_labels: [__name__]
+        regex: "watcher:failing_fast"
+        action: drop
+      - source_labels: [__name__, job]
+        regex: "watcher:.*;.*|(up|watcher_checks_total|watcher_page_load_time_seconds_(sum|count)|watcher_last_check_finished_timestamp_seconds);watcher"
+        action: keep

@@ -16,3 +16,21 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race ./...
+
+  rules:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/test-rules.sh
+
+  # Needs no credentials, and never plans or applies.
+  terraform:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the formatting and validity
+        run: |
+          terraform() { docker run --rm --volume "$PWD:/repo" --workdir /repo/terraform hashicorp/terraform:1.17.3 "$@"; }
+          terraform fmt -check -diff
+          terraform init -backend=false -lockfile=readonly
+          terraform validate

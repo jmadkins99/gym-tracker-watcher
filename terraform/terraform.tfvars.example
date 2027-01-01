@@ -1,0 +1,17 @@
+# Copy this file to terraform.tfvars, which git ignores, and fill it in.
+
+# The stack's address, which its Grafana opens at.
+grafana_url = ""
+
+# A token of a service account in the stack. This is not one of the access policy
+# tokens in grafana-cloud.env.
+grafana_token = ""
+
+# Where the alerts are emailed. It has to be the email address of a user of the
+# stack, such as the one you sign in to Grafana Cloud with: Grafana Cloud's free
+# plan refuses to send to anyone else.
+alert_email = ""
+
+# Only if the stack's Prometheus data source has another UID: it ends the data
+# source's address under Connections > Data sources.
+# prometheus_datasource_uid = "grafanacloud-prom"

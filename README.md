@@ -2,119 +2,89 @@
 
 [![CI](https://github.com/jmadkins99/gym-tracker-watcher/actions/workflows/ci.yml/badge.svg)](https://github.com/jmadkins99/gym-tracker-watcher/actions/workflows/ci.yml)
 
-A small Go service, running on Kubernetes, that checks once a minute whether
+A small Go service that checks once a minute whether
 [gym-tracker](https://jmadkins99.github.io/gym-tracker/) is up and how long its
-page takes to load. Prometheus keeps the history, and a Grafana dashboard shows
-uptime, load time and an objective: 99% of checks succeed over 7 days.
+page takes to load, shows the results on a public dashboard, and emails when
+something is wrong.
+
+**[Live dashboard](https://spryfireplace2692.grafana.net/public-dashboards/45e2ce6fa37d428481dd8ed7d324dec7)**
+
+![The dashboard: the seven-day objective, the allowed failure left, checks counted, the age of the last check, whether the watcher is reachable, uptime and page load time](docs/dashboard.png)
+
+The watcher, Prometheus and a local Grafana run on a Kubernetes (kind) cluster
+on one PC. The dashboard above and the alerts are hosted in Grafana Cloud,
+which Prometheus pushes the watcher's metrics to. The objective is that 99% of
+checks succeed over 7 days, counting only the checks that ran.
 
 A successful check proves that the page and its main script load, not that
 gym-tracker works in a browser.
 
-The badge shows the latest pull request run of CI, not the state of `main`,
-whose tests run in the Publish workflow.
-
 ```mermaid
 flowchart LR
     site[gym-tracker site]
-    subgraph cluster[kind cluster in WSL]
+    actions[GitHub Actions]
+    registry[(GitHub container registry)]
+    subgraph cluster[kind cluster in WSL, on the PC]
         watcher[watcher]
         prometheus[(Prometheus)]
-        grafana[Grafana]
+        grafana[local Grafana]
     end
+    subgraph cloud[Grafana Cloud]
+        metrics[(metrics)]
+        dashboard[public dashboard]
+        alerts[alert rules]
+    end
+    email[email alerts]
+    actions -- publishes the image on each merge to main --> registry
+    registry -- image --> watcher
     watcher -- checks once a minute --> site
     prometheus -- scrapes /metrics --> watcher
     grafana -- queries --> prometheus
+    prometheus -- pushes the watcher's metrics --> metrics
+    dashboard -- queries --> metrics
+    alerts -- query --> metrics
+    alerts --> email
 ```
 
-![The dashboard: the seven-day objective, the allowed failure left, checks counted, the age of the last check, whether the watcher is reachable, uptime and page load time](docs/dashboard.png)
+## Alerts
 
-## `/status`
+| Alert | Sent when |
+| --- | --- |
+| Site down | Every check has failed for about 5 minutes |
+| Failing too often | More than 10% of both the last hour's and the last 15 minutes' checks have failed, and at least 5 in the hour |
+| Watcher broken | No check has finished for about 5 minutes while Prometheus is running |
+| Everything quiet | Grafana Cloud has received nothing for 72 hours |
 
-The watcher logs every check and serves the recent results as JSON, newest
-first. A failed check also has a `reason`.
+While an alert lasts, its email says what happened, what it means and where to
+look first, and repeats once a day. Another says when it ends. The watcher can't
+tell a site outage from a fault on the PC's own network.
 
-```json
-[
-  {"startedAt":"2026-12-31T01:56:14.497298659Z","up":true,"loadTimeMs":40},
-  {"startedAt":"2026-12-31T01:55:14.496807096Z","up":true,"loadTimeMs":16}
-]
-```
+## Run it locally
 
-## Run it
+This needs no account.
 
-In Ubuntu on WSL, with Docker, kubectl and kind installed and your user in the
-`docker` group, run this from the repo:
+1. Install Ubuntu on WSL with Docker, git, curl, kubectl and kind, and put your
+   user in the `docker` group.
+2. Clone the repo and, from its root, run:
 
-```sh
-./scripts/cluster.sh
-```
+   ```sh
+   ./scripts/cluster.sh
+   ```
 
-It tests the objective's queries, creates the kind cluster
-`gym-tracker-watcher` if needed or starts it if it is stopped, deploys
-everything and checks that it works. The checks include deleting the watcher's
-and Prometheus's pods once.
+   It deploys to a kind cluster, creating or starting it if needed, and checks
+   that it works. Commits not on `main` have no published image, so there,
+   [choose another](docs/setup.md#choose-the-image).
+3. Forward the local dashboard's port, then open http://localhost:3000:
 
-By default WSL stops an idle Ubuntu, and the cluster with it. To keep it
-running, put this in `.wslconfig` in your Windows user folder, then apply it
-with `wsl --shutdown`:
+   ```sh
+   kubectl --context kind-gym-tracker-watcher port-forward service/grafana 3000:3000
+   ```
 
-```ini
-[general]
-instanceIdleTimeout=-1
+## More
 
-[wsl2]
-vmIdleTimeout=-1
-```
+- [Setup](docs/setup.md): operating notes, Grafana Cloud, Terraform, images and
+  settings.
+- [Design decisions](docs/design-decisions.md)
 
-Each page is reached by forwarding a port, in a terminal of its own:
-
-```sh
-k="kubectl --context kind-gym-tracker-watcher"
-$k port-forward service/grafana 3000:3000     # http://localhost:3000, the dashboard
-$k port-forward service/watcher 8080:8080     # http://localhost:8080/status
-$k port-forward service/prometheus 9090:9090  # http://localhost:9090
-```
-
-The dashboard needs no sign-in and is read-only. It has no accounts, so to
-change it, edit [grafana/dashboard.json](grafana/dashboard.json) and run the
-script again.
-
-To remove everything, including the history:
-
-```sh
-kind delete cluster --name gym-tracker-watcher
-```
-
-## Settings
-
-They are in [k8s/configmap.yaml](k8s/configmap.yaml). Run the script again
-after changing one, which also empties `/status`.
-
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `SITE_URL` | `https://jmadkins99.github.io/gym-tracker/` | The page to check |
-| `SCRIPT_PATH` | `js/components/App.jsx` | The main script the page must list |
-| `CHECK_INTERVAL` | `1m` | Time between checks |
-| `CHECK_TIMEOUT` | `10s` | Time allowed for a whole check; less than the interval |
-| `RESULTS_KEPT` | `100` | Results `/status` holds |
-| `PORT` | `8080` | Port the watcher listens on; change `containerPort` too |
-
-## Known limits
-
-- It only checks while the PC and Ubuntu are running. Ubuntu has to be started
-  after each PC restart.
-- A network problem on the PC counts as a failed check, as can the first check
-  just after the cluster starts, before its DNS is ready.
-- Prometheus keeps 15 days of history. It survives pod restarts, but not
-  deleting the cluster.
-- The seven-day numbers are estimates. Prometheus can miss a check made just
-  before the watcher restarts, or a new watcher's first one.
-- The uptime and load time graphs can show a gap for the first check after a
-  restart, even if it failed.
-- There are no alerts.
-
-## Why Kubernetes?
-
-One small checker doesn't need Kubernetes. This project exists to learn how to
-run a Go service on it. In production, an existing tool such as the Prometheus
-Blackbox Exporter would be the better choice.
+The badge shows the latest pull request run of CI, not the state of `main`,
+whose tests run in the Publish workflow.

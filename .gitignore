@@ -1,3 +1,9 @@
 /bin/
 *.exe
 .claude/
+grafana-cloud.env
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan
