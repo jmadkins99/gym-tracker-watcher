@@ -1,0 +1,26 @@
+variable "grafana_url" {
+  description = "The stack's address, such as https://example.grafana.net."
+  type        = string
+
+  validation {
+    condition     = startswith(var.grafana_url, "http")
+    error_message = "Set grafana_url to the stack's address, starting with https://."
+  }
+}
+
+variable "grafana_token" {
+  description = "A token of a service account in the stack."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = var.grafana_token != ""
+    error_message = "Set grafana_token to a service account token of the stack."
+  }
+}
+
+variable "prometheus_datasource_uid" {
+  description = "The UID of the stack's own Prometheus data source."
+  type        = string
+  default     = "grafanacloud-prom"
+}
